@@ -44,6 +44,8 @@ Mac이 어느 유형인지는 Apple(사과) 메뉴 › 이 Mac에 관하여의 �
 3. ZIP을 내려받았다면 압축을 풀고 앱을 「응용 프로그램」으로 옮긴 뒤 같은 방법으로 엽니다.
 4. 삭제할 때는 「응용 프로그램」에서 앱을 휴지통으로 옮깁니다. 설정과 로그인은 `~/Library/Application Support/Process GPT Lite`에 남습니다.
 
+설치하거나 업데이트한 뒤 처음 켤 때 「"Process GPT Lite"이(가) 키체인에 있는 "Process GPT Lite Safe Storage"…」 창이 뜹니다. 앱이 로그인 정보와 쿠키를 운영체제 키체인으로 암호화해 두기 때문입니다. 로그인 암호를 입력하고 「**항상 허용**」을 누르면 다음 업데이트까지 묻지 않습니다. 「허용」만 누르면 앱을 켤 때마다 여러 번 다시 묻습니다. Apple 개발자 서명이 없는 앱이라 업데이트할 때마다 한 번은 다시 묻습니다(까닭: [개발 노트](docs/DEVELOPER-NOTES.ko.md#macos-키체인-확인-창-process-gpt-lite-safe-storage)).
+
 Apple 공증에는 유료 Apple Developer Program(Developer ID) 가입이 필요하므로 현재는 진행하지 않습니다.
 
 **로컬 에이전트를 쓰려면** 해당 컴퓨터에 `git`(macOS는 처음 사용할 때 설치 여부를 묻습니다. Windows는 [Git for Windows](https://git-scm.com/download/win))과, 설치하고 로그인해 둔 `claude`(Claude Code) 또는 `codex`가 있어야 합니다.
@@ -122,6 +124,8 @@ From [Releases](https://github.com/uengine-oss/process-gpt-lite-desktop/releases
 2. The first start says the app "cannot be opened … Apple could not verify" it: the app is signed ad hoc, without an Apple Developer ID and not notarized. Click Done, then **System Settings › Privacy & Security**, and at the bottom, next to "Process GPT Lite was blocked", click **Open Anyway** (and again in the dialog that follows; it may ask for your password or Touch ID). Once is enough.
 3. From the ZIP: unpack, move the app to Applications, and open it the same way.
 4. To uninstall: move the app to the Trash. Settings and sign-in stay in `~/Library/Application Support/Process GPT Lite`.
+
+After installing or updating, the first start shows "Process GPT Lite wants to use your confidential information stored in "Process GPT Lite Safe Storage" in your keychain": the app encrypts its sign-in and cookies with the system keychain. Enter your login password and choose **Always Allow**, and it does not ask again until the next update. **Allow** alone asks again, several times, at every start. Without an Apple Developer ID signature, each update asks once more ([why](docs/DEVELOPER-NOTES.ko.md#macos-키체인-확인-창-process-gpt-lite-safe-storage), in Korean).
 
 Notarization needs a paid Apple Developer Program membership (Developer ID), so the Mac packages are not notarized for now.
 
