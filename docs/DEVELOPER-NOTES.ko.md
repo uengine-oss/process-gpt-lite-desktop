@@ -63,7 +63,7 @@ npm run smoke -- "release/mac-arm64/Process GPT Lite.app" arm64   # 묶은 앱 �
 
 - 결과물은 `release/` 아래에 생성되며 커밋하지 않습니다. 앱 묶음은 `release/mac-arm64/` · `release/mac/`(Intel) · `release/win-unpacked/` 에 있습니다.
 - 버전은 `package.json` 의 `version` 입니다(서버의 버전과 따로).
-- Developer ID 서명과 공증은 하지 않습니다. 묶은 뒤 임시(ad hoc) 서명을 합니다(`scripts/adhoc-sign.js`). Windows 설치 파일도 코드 서명을 하지 않습니다. 처음 여는 방법은 위 「설치」.
+- Developer ID 서명과 공증은 하지 않습니다. 묶은 뒤 임시(ad hoc) 서명을 합니다(`scripts/adhoc-sign.js`). Windows 설치 파일도 코드 서명을 하지 않습니다. 처음 실행하는 방법은 위 「설치」를 참고하세요. 업데이트할 때마다 키체인 접근을 다시 묻는 까닭과 자체 서명 인증서로는 이를 해결할 수 없는 까닭은 아래 「macOS 키체인 확인 창」에 있습니다.
 - `scripts/smoke-packaged.js` 는 묶은 앱의 실행 파일로 확인합니다: node-pty 가 그 시스템 · 아키텍처 것으로 풀려 있는지(macOS 는 `lipo` 로 앱 · `pty.node` · `spawn-helper` 아키텍처와 실행 권한), `--pgl-hook` 이 훅 줄을 쓰고 앱은 뜨지 않는지, 앱을 Node 로(`ELECTRON_RUN_AS_NODE`) 띄워 묶인 node-pty 로 터미널을 여는지(Windows 는 ConPTY 에서 `.cmd` 배치 파일에 까다로운 인자를 넘겨 그대로 받는지, 돌고 있는 `cmd.exe` 를 kill 로 끝내는지), 앱이 새 프로필로 첫 창까지 뜨는지.
 - **GitHub Actions** `.github/workflows/desktop.yml`: `feat/desktop-release` 에 올리거나 `desktop/**` 를 바꾼 PR, 또는 손으로 실행(workflow_dispatch). macos-latest(Apple Silicon)에서 시험 → arm64 · x64 패키지 → 둘 다 smoke(Intel 은 Rosetta) → DMG 검사, windows-latest 에서 시험 → NSIS 설치 파일 → smoke → 조용히 설치(`/S`)한 사본도 smoke. 결과물은 그 실행의 artifact(`Process-GPT-Lite-mac-arm64` · `-mac-x64` · `-win-x64`)로만 남고, 릴리스는 만들지 않습니다.
 - Linux(AppImage) 설정은 `electron-builder.yml` 에 있지만 빌드하거나 시험하지 않았습니다.
@@ -187,6 +187,20 @@ npm run smoke -- "release/mac-arm64/Process GPT Lite.app" arm64   # 묶은 앱 �
 - **쿠키(0.2.6)**: 묶은 앱은 디스크의 쿠키도 같은 키로 봉인합니다(Electron fuse `EnableCookieEncryption`, `scripts/adhoc-sign.js` — 서명 전에 켬, `npm run smoke` 가 확인). 묶지 않은 개발 실행(`electron .`)에는 없습니다.
 - 사용자 에이전트에서 `Electron/…`을 뺐습니다. Google이 내장 브라우저 이름을 보고 로그인을 막기 때문입니다.
 
+## macOS 키체인 확인 창 (「Process GPT Lite Safe Storage」)
+
+묶은 앱은 키체인 항목 하나(「Process GPT Lite Safe Storage」 — Electron · Chromium OSCrypt 의 열쇠)로 로그인 · 접근 암호 · 기기 토큰(`safeStorage`)과 디스크의 쿠키(fuse `EnableCookieEncryption`)를 봉인합니다. macOS 가 이 항목을 읽어도 되는지 묻는 창이 여러 번 뜨고 업데이트할 때마다 다시 뜨는 까닭입니다(2026-11-29 조사 — Electron 45.3.2 · Chromium 156 소스와 Apple `Security` 오픈소스).
+
+- **키체인을 읽는 것은 main 프로세스뿐**입니다. 네트워크 서비스(Helper)는 쿠키 열쇠를 main 에게서 mojo 로 받고(`CookieEncryptionProviderImpl` — Electron `shell/browser/net/network_context_service.cc`), GPU · Renderer · Plugin Helper 는 키체인을 열지 않습니다. 다만 main 이 **실행마다 두 번** 읽습니다. 두 경로는 열쇠를 공유하지 않고 각각 한 번씩 읽습니다.
+  1. `safeStorage` 동기 API(`isEncryptionAvailable` · `encryptString` · `decryptString` — `src/settings.js`): 처음 호출할 때 동기 OSCrypt(`os_crypt_mac.mm` 의 `DeriveKey` — Chromium 에서 제거한 것을 Electron 이 `revert_oscrypt_remove_sync_backend.patch` 로 복원함)가 읽습니다.
+  2. 쿠키 봉인: 첫 네트워크 컨텍스트에서 os_crypt_async 의 `KeychainKeyProvider` 가 읽습니다(Chromium 156 은 `kUseKeychainKeyProvider` 가 기본으로 켜져 있음 — Electron `shell/browser/browser_process_impl.cc`).
+- **한 번 읽을 때 두 가지를 검사**합니다(Apple `securityd/src/acls.cpp` `validate` → `validatePartition`): ① 접근 목록(허용한 앱의 지정 요건 designated requirement)과 ② 파티션 목록(macOS 10.12 이후 XARA 대책)입니다. 목록에 없는 앱이 읽으려 하면 ① 과 ② 가 각각 창을 띄웁니다. 「허용」은 이번 한 번만 통과시키고 아무것도 기록하지 않습니다. 「항상 허용」(로그인 암호 입력)은 그 앱의 지정 요건과 파티션 ID 를 함께 기록하므로(`securityd/src/acl_keychain.cpp` — `addToStandardACL` · `addClientPartitionID`) 같은 판에서는 다시 묻지 않습니다.
+  - 그래서 업데이트한 뒤 「허용」만 누르면 실행할 때마다 두 번 읽기 × 두 가지 검사 = **최대 4번** 묻습니다. 처음 뜬 창에서 「항상 허용」을 누르면 그 판에서는 **1번**으로 끝납니다(securityd 는 같은 항목의 검사를 순서대로 하므로, 두 번째 읽기는 첫 창이 닫힌 뒤 바뀐 목록으로 통과합니다).
+- **업데이트할 때마다 다시 묻는 까닭**: 임시(ad hoc) 서명의 지정 요건은 `cdhash H"…"` 입니다(`codesign -d -r-`). 같은 소스를 다시 묶으면 값이 같지만, 내용이 바뀐 판은 다른 앱으로 봅니다. Helper 들도 저마다 cdhash 가 다릅니다(키체인은 열지 않음).
+- **자체 서명 인증서로는 해결되지 않습니다**: 무료 자체 서명 인증서로 서명하면 ① 의 지정 요건(`identifier … and certificate leaf = H"…"`)은 판이 바뀌어도 같습니다. 그러나 ② 의 파티션 ID 는 Apple 이 발급한 인증서(Developer ID · Mac App Store · TestFlight · 개발용)로 서명한 코드만 `teamid:<팀>` 이고, 그 밖의 서명된 코드는 모두 `cdhash:<값>` 입니다(Apple `securityd/src/clientid.cpp` `partitionIdForProcess` — "cannot positively classify this code, but it's signed"). 그래서 판마다 ② 가 다시 묻습니다. 게다가 `codesign` 은 신뢰하지 않는 자체 서명 인증서로는 서명하지 않으므로(`no identity found` — `security find-identity` 에 `CSSMERR_TP_NOT_TRUSTED`), 빌드하는 컴퓨터의 인증서 신뢰 설정을 바꿔야 합니다. 업데이트한 뒤에도 묻지 않게 하는 방법은 Apple Developer ID 서명(유료, `teamid:` 파티션)뿐입니다. Electron 문서도 같은 내용을 안내합니다(`docs/tutorial/code-signing.md` 「macOS APIs that require code signing」 · `docs/api/safe-storage.md`).
+- **줄일 수 있는 것**: `src/settings.js` 를 `safeStorage` 비동기 API(`isAsyncEncryptionAvailable` · `encryptStringAsync` · `decryptStringAsync`)로 옮기면, safeStorage 와 쿠키가 os_crypt_async 의 열쇠 하나를 공유해 실행마다 한 번만 읽습니다(「허용」만 누를 때 4번 → 2번). 열쇠와 형식(`v10`, AES-128-CBC)이 같아 이미 봉인한 값을 그대로 풀 수 있고(문서: "Data encrypted with safeStorage.encryptString can be decrypted with safeStorage.decryptStringAsync"), 쿠키 봉인도 그대로입니다. 동기 API 는 Electron 45 에서 폐기 예정으로 바뀌었고 Electron 46 에서 제거되므로, 그때 함께 옮깁니다. 페이지는 로그인 정보를 `pgl:session:get`(sendSync — Lite 웹 앱 `src/sessionStore.js`)으로 동기적으로 읽으므로, 시작할 때 미리 풀어 둔 값으로 답하도록 바꿔야 합니다(「남은 일」).
+- **사용자 안내**: 설치하거나 업데이트한 뒤 처음 켤 때 「"Process GPT Lite"이(가) 키체인에 있는 "Process GPT Lite Safe Storage"…」 창이 뜨면, 로그인 암호를 입력하고 **「항상 허용」**을 누르세요. 다음 업데이트까지는 묻지 않습니다. 「거부」하면 로그인 상태는 그 창이 열려 있는 동안만 유지됩니다.
+
 ## 시험
 
 `e2e/tests/desktop/desktop.spec.js`(D-01~D-13)에서 Playwright `_electron`으로 앱을 띄워 확인합니다. 스펙과 사진은 `openspec/specs/desktop-app`에 있습니다.
@@ -205,14 +219,15 @@ PGL_DESKTOP_EXE="../desktop/release/mac-arm64/Process GPT Lite.app/Contents/MacO
 - **0.2.8 — 다시 켜기**: 앱을 다시 켜도 이어받은 실행에 첫 메시지를 다시 넣지 않습니다. 무엇을 입력할지는 실행 기록(`sessions/<일>.json`의 `given` · `turn` · `turns` · `msg` · `summary`)으로 정합니다. 턴이 끝난 실행은 같은 세션에 연결해 다시 「끝내기」를 기다리고, 작업 중이던 실행에는 「하던 일을 마저 끝내세요」 한 줄만 입력하며, 첫 메시지를 받지 못한 실행에는 새 세션에서 그 메시지를 한 번 입력합니다. 이 앱에서 살아 있는 실행을 서버가 다시 전달하면 해당 터미널에 그대로 연결합니다. 채팅의 턴 번호와 단계의 요약은 앱을 다시 켠 뒤에도 이어집니다. 채팅이 작업 중일 때 앱이 꺼져도 단계와 마찬가지로 작업 폴더를 되돌리지 않습니다. 서버가 아직 받지 못한 턴의 답은 실행 기록의 `replies`에 두었다가 앱을 다시 켜면 보냅니다(답을 만들기 전이라면 해당 턴을 커밋해 올린 뒤 답을 만듭니다). 실행 기록은 옆 파일에 쓴 뒤 이름을 바꾸는 방식으로 항상 전체를 기록하고, 실패한 실행의 기록은 지웁니다. 7일 넘게 쓰기가 없었던 실행 기록은 이어 가는 데 필요한 정보만 남기고 CLI의 말과 세션 폴더를 지우며, 90일이 지나면 실행 기록도 지웁니다(`sweep`). 템플릿 실행에서 꺼 둔 파일 목록(`leftOff`)도 실행 기록에 저장하여 다시 켠 뒤에도 해당 파일을 커밋하지 않으며, 그 사이 다른 실행이 사용한 작업 폴더는 서버 상태에 맞춘 뒤 CLI에 알립니다. 실행이 끝날 때 확인받지 못한 답은 보낼 메시지함(outbox)에 보고보다 앞서 저장합니다. 이미 보고한 실행을 서버가 세션과 함께 다시 전달하면 재실행하지 않고 보낼 메시지함에 있는 해당 실행의 메시지를 순서대로 다시 전송합니다. 세션 없이 다시 전달하면(「다시 시도」) 이전 시도의 보고를 버리고 새로 실행합니다. 이전 시도의 늦은 「finished」는 새 시도를 끝내지 않습니다. 실행의 브랜치(`branch`)도 실행 기록에 저장하여, 서버가 같은 실행에 새 브랜치 이름을 주면 작업 폴더는 그대로 두고 브랜치 이름만 바꿉니다. 받은 메시지의 길이와 해시(`msg`)는 7일이 지나도 남깁니다. 시험은 `npm test`의 `test/restart.test.js`(LA-TERM-RESUME-01~24)로 수행합니다.
 - **0.2.7**: 변형의 작업본을 이 PC 에서 — 폴더의 「작업실」에서 「이 PC 에서 작업」을 고르면 변형의 작업본을 이 PC 에 받고, 고친 것은 자동으로 서버에 올립니다(병합 · 체리픽 · 리베이스 도중에는 올리지 않음). 실행 · 도구 설정 파일이 있으면 받기 전에 믿을지 묻습니다. 다 쓰면 「돌려주기」, 다른 곳에서 가져가면 남은 변경을 올리고 비웁니다. 올리지 못한 커밋은 이 PC 에 30일 보관하고 알립니다.
 - **0.2.6**: 에이전트 브라우저(이 PC 의 브라우저)는 앱이 연결한 Lite 와 그 로그인 주소를 열지 않습니다(이 PC 로 풀리는 다른 이름 · 주소로도) — 넘겨받은 창에서는 「이 주소는 에이전트 브라우저에서 열지 않아요」. Lite 서버의 다른 주소일 수 있는 곳으로 가는 그 브라우저의 요청에는 표시가 붙고 Lite 서버는 그런 요청에 로그인 · 세션이 필요한 API 를 내주지 않으며(브라우저 작업은 0.2.6 이상 데스크톱으로만), 앞선 판이 그 브라우저에 남긴 Lite 의 저장소 · 쿠키는 한 번 지웁니다. 앱 창의 로그인은 운영체제 키체인으로 봉인해 두고(앞선 판의 것은 처음 실행에 옮김), 새 창으로 여는 웹 앱 화면은 앱 창에서 다시 불러오지 않고 엽니다. 묶은 앱은 디스크의 쿠키도 봉인합니다:
-  - 업데이트한 뒤 처음 켤 때 macOS 가 키체인 접근을 한 번 묻습니다. 「거부」하면 로그인은 그 창이 열려 있는 동안만 남고, 다시 켜면 다시 로그인해야 합니다.
+  - 업데이트한 뒤 처음 켤 때 macOS 가 키체인 접근을 묻습니다. 「항상 허용」을 누르면 한 번으로 끝나고, 「허용」만 누르면 켤 때마다 여러 번 묻습니다(위 「macOS 키체인 확인 창」). 「거부」하면 로그인 상태는 그 창이 열려 있는 동안만 유지되고, 다시 켜면 다시 로그인해야 합니다.
   - 0.2.6 을 쓴 뒤 0.2.5 이하로 내리면 다시 로그인해야 합니다.
   - 시험: `npm test`(`test/policy.test.js` · `test/browser.test.js` · `test/session.test.js`), 서버 `server/test/sessionStore.test.js` · `agentBrowserGuard.test.js` · `mail-code.test.js` · `browserRoute.test.js`, `cd e2e && npx playwright test --project=desktop tests/desktop/desktop-harden.spec.js`(DH-01~06). 개발용 `PGL_DESKTOP_NO_SEAL=1`(묶지 않은 앱만 — 키체인을 쓸 수 없는 컴퓨터처럼).
 - 0.2.5: 내 PC 폴더 올리기(챔피언 폴더). 0.2.4: 트레이 아이콘과 알림 수. 0.2.3: 이 PC 의 브라우저.
 
 ## 남은 일
 
-- Developer ID 서명 · 공증, Windows 코드 서명, 자동 업데이트, Linux 빌드와 시험.
+- Developer ID 서명 · 공증(업데이트한 뒤 키체인 확인 창을 없애는 유일한 방법 — 「macOS 키체인 확인 창」), Windows 코드 서명, 자동 업데이트, Linux 빌드와 시험.
+- `safeStorage` 를 비동기 API 로 옮기기(Electron 46 에서 동기 API 가 제거됨): 키체인을 실행마다 한 번만 읽게 됩니다. `pgl:session:get` · `pgl:session:set` 은 페이지가 동기적으로 호출하므로, 시작할 때 봉인값을 미리 풀어 두고, 저장할 때는 봉인을 마친 뒤 디스크에 씁니다(「보관했다」는 답의 뜻은 그대로 — `test/session.test.js`).
 - 트레이 아이콘 · 작업 표시줄 오버레이를 실제 Windows · Linux 에서 보는 일(지금은 가짜 Electron 의 단위 시험과 macOS 실행만).
 - Windows 에서 실제 Claude Code · Codex 로 단계를 끝까지 돌려 보는 일(로그인한 사람이 필요하다 — CI 는 가짜 CLI 와 ConPTY 까지). 특히 ConPTY 가 붙여 넣기(bracketed paste) 표시를 대화형 CLI 에 그대로 넘기는지.
 - Google이 내장 창의 로그인을 다시 막으면 다른 방법이 필요합니다. 시스템 브라우저에서 로그인하고 `processgptlite://` 같은 주소로 돌아오는 방식이며, Supabase 「Redirect URLs」에 그 주소를 추가해야 합니다.

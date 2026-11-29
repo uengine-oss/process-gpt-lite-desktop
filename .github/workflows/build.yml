@@ -245,7 +245,7 @@ jobs:
           {
             echo "Process GPT Lite desktop app ${TAG#v}."
             echo
-            echo "- macOS: Apple Silicon (\`mac-arm64\`) and Intel (\`mac-x64\`), signed ad hoc and not notarized — the first start needs System Settings › Privacy & Security › Open Anyway."
+            echo "- macOS: Apple Silicon (\`mac-arm64\`) and Intel (\`mac-x64\`), signed ad hoc and not notarized — the first start needs System Settings › Privacy & Security › Open Anyway. After installing or updating, macOS asks once to use the keychain item \"Process GPT Lite Safe Storage\": enter your login password and choose Always Allow (Allow alone asks again at every start)."
             echo "- Windows 10 · 11 (64-bit): \`win-x64-setup.exe\`, ${win}."
             echo
             echo "Install notes: [README](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.md#installing) · [Code signing policy](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/CODE_SIGNING_POLICY.md) · [Privacy](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/PRIVACY.md)"
