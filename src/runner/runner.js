@@ -466,6 +466,8 @@ class Runner extends EventEmitter {
     for (const t of job.templates || []) if (t?.token) this.secrets.add(t.token)
     st.templates = await TPL.place({ dir, templates: job.templates || [], server: this.server, cacheRoot: path.join(this.dataDir, 'templates', key), log: (m) => this.log(m) })
     if (st.templates.names.length) this.progress(st, 'status', T(lang, `템플릿 폴더 ${st.templates.names.length}개를 받았어요(읽기 전용): ${st.templates.names.join(', ')}`, `Got ${st.templates.names.length} template folder(s), read only: ${st.templates.names.join(', ')}`))
+    // (one that could not be brought in is left out — the step goes on with the rest, and says so)
+    for (const s of st.templates.skipped || []) this.progress(st, 'status', T(lang, `템플릿 폴더 「${s.label}」 — 가져오지 못해 빼고 시작해요`, `Template folder "${s.label}" could not be brought in — starting without it`))
     if (st.resumeFrom?.outDir) job.outDir = st.resumeFrom.outDir
     const out = this.outPath(job, dir)
     fs.mkdirSync(out, { recursive: true })
@@ -795,10 +797,10 @@ class Runner extends EventEmitter {
     // started themselves: a chat handed to this PC. A process step's run starts by itself when its job comes and its prompt carries mail
     // text: it stays 'edits' (acceptEdits), as before — the same reason the headless command stays narrow)
     const cap = this.caps[agent] || {}
-    const permission = kind === 'chat' ? (this.prefs() || {}).permission : 'edits'
+    const permission = kind === 'chat' ? ((this.prefs() || {}).permission ?? 'auto') : 'edits'
     const S = new CliSession({ agent, cwd, resume, prompt, stateDir, trustRoot: this.dataDir, searchPath: this.searchPath, env: { ...this.sessionEnv, ...env },
       watch, cols: this.size.cols, rows: this.size.rows, log: (m) => this.log(m), version: cap.version || null, annotate, tools,
-      permission, offers: { permissionModes: cap.permissionModes || null, approveForMe: cap.approveForMe === true } })
+      permission, offers: { permissionModes: cap.permissionModes || null, approveForMe: cap.approveForMe === true, approveForMeResume: cap.approveForMeResume === true } })
     const x = { S, kind, ref, out: '', timer: null, typedAt: 0, tx: [], txOut: [], txTimer: null }
     this.sessions.set(S.id, x)
     const flush = () => { x.timer = null; if (x.out) { this.send({ type: 'pty', sid: S.id, data: x.out }); x.out = '' } }
