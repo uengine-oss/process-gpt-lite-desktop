@@ -460,9 +460,9 @@ const { EventEmitter } = require('node:events')
 // page (its file fields, its window). A press runs what control i does; a file picker the page opens is heard only on a session that
 // intercepts it — anywhere else it would be the system's own box on this PC (boxes).
 function pickerHost(dir, controls) {
-  const page = { fields: [{ id: 'old' }], window: {}, boxes: 0, chosen: [], intercept: new Map(), at: null, made: 0 }
+  const page = { fields: [{ id: 'old' }], window: {}, location: { href: 'https://notebook.test/n/1' }, boxes: 0, chosen: [], intercept: new Map(), at: null, made: 0 }
   const doc = { querySelectorAll: (sel) => (sel === 'input[type=file]' ? [...page.fields] : []) }
-  const run = (fn, args) => vm.runInNewContext(`(${fn})(...args)`, { document: doc, window: page.window, args })
+  const run = (fn, args) => vm.runInNewContext(`(${fn})(...args)`, { document: doc, window: page.window, location: page.location, args })
   const cdp = new EventEmitter()
   page.field = () => { const f = { id: `new${++page.made}` }; page.fields.push(f); return f }
   page.picker = (f, session = '') => {
@@ -508,6 +508,7 @@ const CONTROLS = {
   3: { press: () => {} }, // 「생성」: neither
   4: { press: (p) => { p.field(); p.field() } }, // two fields
   5: { press: (p) => { p.window = {}; p.fields = [{ id: 'other-page' }] } }, // the press went to another page with one file field
+  6: { press: (p) => { p.location.href = 'https://notebook.test/profile'; p.field() } }, // a single-page site's route: another view, one new field there
 }
 
 test('파일 고르는 창을 여는 단추를 누르면 창은 이 PC 에 뜨지 않고 아무것도 고르지 않은 채 { picker: true } — 서버가 attach 로 넣으라고 알린다', async () => {
@@ -564,9 +565,9 @@ test('attach: 단추가 연 창에 넣고, 창이 열리지 않으면 그 누름
     assert.deepEqual(page.chosen.map((c) => c.objectId), [`field:new${page.made}`])
     assert.equal(path.basename(page.chosen[0].files[0]), '둘째.pdf')
     assert.ok(off())
-    // nothing made, two made, another page: nothing is filled
+    // nothing made, two made, another page, another view of the same document: nothing is filled
     page.chosen.length = 0
-    for (const i of [3, 4, 5]) {
+    for (const i of [3, 4, 5, 6]) {
       await assert.rejects(give(i, 'x.pdf'), /the control opened no file picker and made no file field of its own/, `단추 ${i}`)
       assert.ok(off(), `단추 ${i}: 가로채기를 끈다`)
     }
@@ -581,16 +582,20 @@ test('attach: 단추가 연 창에 넣고, 창이 열리지 않으면 그 누름
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
 
-test('페이지 스크립트: 누르기 전에 있던 파일 칸에 표시 → 새로 생긴 칸이 꼭 하나일 때만 그 칸, 표시가 없는 문서(다른 페이지)에서는 없음', () => {
-  const page = (fields, window = {}) => ({ document: { querySelectorAll: () => fields }, window })
-  const run = (fn, ctx) => vm.runInNewContext(`(${fn})()`, ctx)
+test('페이지 스크립트: 누르기 전에 있던 파일 칸에 표시 → 새로 생긴 칸이 꼭 하나일 때만 그 칸, 표시가 없는 문서(다른 페이지) · 다른 표시 · 같은 문서의 다른 화면에서는 없음', () => {
+  const page = (fields, window = {}, href = 'https://site.test/a') => ({ document: { querySelectorAll: () => fields }, window, location: { href } })
+  const run = (fn, ctx, token) => vm.runInNewContext(`(${fn})(${JSON.stringify(token)})`, ctx)
   const old = { id: 'old' }, made = { id: 'made' }
   const ctx = page([old])
-  assert.equal(run(P.MARK_FILE_FIELDS_JS, ctx), 1)
-  assert.equal(run(P.NEW_FILE_FIELD_JS, ctx), null, '새 칸이 없다')
+  assert.equal(run(P.MARK_FILE_FIELDS_JS, ctx, 't1'), 1)
+  assert.equal(run(P.NEW_FILE_FIELD_JS, ctx, 't1'), null, '새 칸이 없다')
   ctx.document = { querySelectorAll: () => [old, made] }
-  assert.equal(run(P.NEW_FILE_FIELD_JS, ctx), made)
+  assert.equal(run(P.NEW_FILE_FIELD_JS, ctx, 't1'), made)
+  assert.equal(run(P.NEW_FILE_FIELD_JS, ctx, 't2'), null, '이번 attach 의 표시가 아니다(표시가 실패해 앞의 것이 남음)')
+  ctx.location = { href: 'https://site.test/profile' }
+  assert.equal(run(P.NEW_FILE_FIELD_JS, ctx, 't1'), null, '누른 뒤 같은 문서에서 다른 화면으로 갔다')
+  ctx.location = { href: 'https://site.test/a' }
   ctx.document = { querySelectorAll: () => [old, made, { id: 'more' }] }
-  assert.equal(run(P.NEW_FILE_FIELD_JS, ctx), null, '새 칸이 둘')
-  assert.equal(run(P.NEW_FILE_FIELD_JS, page([made])), null, '표시하지 않은 문서')
+  assert.equal(run(P.NEW_FILE_FIELD_JS, ctx, 't1'), null, '새 칸이 둘')
+  assert.equal(run(P.NEW_FILE_FIELD_JS, page([made]), 't1'), null, '표시하지 않은 문서')
 })

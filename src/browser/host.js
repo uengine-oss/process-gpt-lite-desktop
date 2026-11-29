@@ -24,6 +24,7 @@
 const path = require('node:path')
 const os = require('node:os')
 const fs = require('node:fs')
+const { randomUUID } = require('node:crypto')
 const { Cdp, withTimeout } = require('./cdp')
 const P = require('./pageScripts')
 const { agentMay, appNames, nameToCheck, hereAddress, underAppSite, couldBeLocal, onAppPort, bare } = require('../policy')
@@ -909,7 +910,9 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
         return true
       }
       // the file fields already in the control's frame are marked first: if no picker comes, only a field this press made is used
-      await t.cdp.call(e.fid, P.MARK_FILE_FIELDS_JS, [], { ms: 3000 }).catch(() => {})
+      // (this attach's own mark: a mark that fails leaves no fallback — an earlier attach's mark does not count)
+      const token = randomUUID()
+      await t.cdp.call(e.fid, P.MARK_FILE_FIELDS_JS, [token], { ms: 3000 }).catch(() => {})
       return catchingPicker(t, async (opened) => {
         await pressAt(i)
         const c = await withTimeout(opened, state.step.pickerMs, 'the file picker').catch(() => null)
@@ -918,7 +921,7 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
           return true
         }
         // no picker came: the control made its file field in the page instead (hidden) — exactly one new field, else nothing is filled
-        const { objectId, session } = await t.cdp.call(e.fid, P.NEW_FILE_FIELD_JS, [], { ms: 3000, byValue: false })
+        const { objectId, session } = await t.cdp.call(e.fid, P.NEW_FILE_FIELD_JS, [token], { ms: 3000, byValue: false })
         if (!objectId) throw new Error('the control opened no file picker and made no file field of its own')
         await t.cdp.send('DOM.setFileInputFiles', { files: [file], objectId }, session)
         return true
