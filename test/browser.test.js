@@ -601,35 +601,54 @@ test('페이지 스크립트: 누르기 전에 있던 파일 칸에 표시 → �
 })
 
 // ---- desktop 0.2.10: the app window's Google sign-in, carried into the person's task browser (2026-11-29 — a NotebookLM task stopped at
-// Google's sign-in although the person had signed in to the app with Google). Only Google's cookies, only when the task browser has no
-// Google sign-in of its own, once per sign-in, one person's (src/browser/googleSignIn.js). ----
+// Google's sign-in although the person had signed in to the app with Google). Only Google's cookies, only for a task the person is there
+// for, only when the task browser has no Google sign-in of its own, only to the person it is bound to, once per sign-in
+// (src/browser/googleSignIn.js). ----
 const googleSignIn = require('../src/browser/googleSignIn')
 const YEAR = Math.floor(Date.now() / 1000) + 365 * 86400
+const AUTH = ['https://auth.example']
 // A session's cookie jar as Electron keeps it. get() answers every cookie whatever the filter (the code's own filter is what keeps the others
-// out); set() takes what Electron's cookies.set takes
-function jar(cookies = []) {
+// out); set() takes what Electron's cookies.set takes (refuse: names it refuses); fetch: Google's account list for this session's cookies
+function jar(cookies = [], { refuse = [], accounts = undefined } = {}) {
   const list = cookies.map((c) => ({ ...c }))
-  const sets = []
-  const cookies_ = {
-    get: async () => list.map((c) => ({ ...c })),
-    set: async (d) => {
-      sets.push(d)
-      const c = { name: d.name, value: d.value, domain: d.domain || new URL(d.url).hostname, hostOnly: !d.domain, path: d.path || '/', secure: !!d.secure, httpOnly: !!d.httpOnly,
-        session: !d.expirationDate, ...(d.expirationDate ? { expirationDate: d.expirationDate } : {}), sameSite: d.sameSite || 'unspecified' }
-      const i = list.findIndex((x) => x.name === c.name && x.domain === c.domain && x.path === c.path)
-      if (i >= 0) list[i] = c; else list.push(c)
+  const sets = [], fetched = []
+  const ses = {
+    list, sets, fetched,
+    cookies: {
+      get: async () => list.map((c) => ({ ...c })),
+      set: async (d) => {
+        if (refuse.includes(d.name)) throw new Error('Failed to set cookie')
+        sets.push(d)
+        const c = { name: d.name, value: d.value, domain: d.domain || new URL(d.url).hostname, hostOnly: !d.domain, path: d.path || '/', secure: !!d.secure, httpOnly: !!d.httpOnly,
+          session: !d.expirationDate, ...(d.expirationDate ? { expirationDate: d.expirationDate } : {}), sameSite: d.sameSite || 'unspecified' }
+        const i = list.findIndex((x) => x.name === c.name && x.domain === c.domain && x.path === c.path)
+        if (i >= 0) list[i] = c; else list.push(c)
+      },
+      remove: async (url, name) => {
+        const h = new URL(url).hostname
+        for (let i = list.length - 1; i >= 0; i--) if (list[i].name === name && list[i].domain.replace(/^\./, '') === h) list.splice(i, 1)
+      },
+      flushStore: async () => {},
     },
-    flushStore: async () => {},
+    fetch: async (url, opts) => {
+      fetched.push([url, opts])
+      if (accounts === undefined) throw new Error('net::ERR_FAILED')
+      if (accounts === 'garbled') return { ok: true, text: async () => '<html>Sign in</html>' }
+      return { ok: true, text: async () => `)]}'\n${JSON.stringify(['gaia.l.a.r', accounts.map((e, i) => ['gaia.l.a', 1, 'Name', e, 'https://photo', 1, 1, 0, null, 1, String(100 + i), null, null, null, 0, 1])])}` }
+    },
+    has: (name, value) => list.some((c) => c.name === name && (value === undefined || c.value === value)),
+    drop: (names) => { for (let i = list.length - 1; i >= 0; i--) if (names.includes(list[i].name)) list.splice(i, 1) },
   }
-  return { list, sets, cookies: cookies_, has: (name, domain) => list.some((c) => c.name === name && (!domain || c.domain === domain)),
-    drop: (names) => { for (let i = list.length - 1; i >= 0; i--) if (names.includes(list[i].name)) list.splice(i, 1) } }
+  return ses
 }
-// the app window after a Google sign-in — and what else it holds: the Lite server's and its Supabase sign-in's cookies, look-alike names
-const windowJar = (v = 'a') => jar([
+const signIn = (v) => [
   { name: 'SID', value: `sid-${v}`, domain: '.google.com', hostOnly: false, path: '/', secure: false, httpOnly: false, session: false, expirationDate: YEAR, sameSite: 'unspecified' },
   { name: '__Secure-1PSID', value: `1p-${v}`, domain: '.google.com', hostOnly: false, path: '/', secure: true, httpOnly: true, session: false, expirationDate: YEAR, sameSite: 'unspecified' },
   { name: '__Secure-3PSID', value: `3p-${v}`, domain: '.google.com', hostOnly: false, path: '/', secure: true, httpOnly: true, session: false, expirationDate: YEAR, sameSite: 'no_restriction' },
   { name: '__Host-1PLSID', value: `ls-${v}`, domain: 'accounts.google.com', hostOnly: true, path: '/', secure: true, httpOnly: true, session: false, expirationDate: YEAR, sameSite: 'lax' },
+]
+// the app window after a Google sign-in — and what else it holds: the Lite server's and its Supabase sign-in's cookies, look-alike names
+const windowJar = (v = 'a', opts = {}) => jar([...signIn(v),
   { name: 'OTZ', value: 'session-only', domain: 'accounts.google.com', hostOnly: true, path: '/', secure: true, httpOnly: false, session: true, sameSite: 'strict' },
   { name: 'NID', value: 'nid', domain: '.google.com', hostOnly: false, path: '/', secure: true, httpOnly: true, session: false, expirationDate: YEAR, sameSite: 'no_restriction' },
   { name: 'OLD', value: 'gone', domain: '.google.com', hostOnly: false, path: '/', secure: true, httpOnly: false, session: false, expirationDate: 1000, sameSite: 'lax' },
@@ -638,29 +657,43 @@ const windowJar = (v = 'a') => jar([
   { name: 'SID', value: 'not-google', domain: '.notgoogle.com', hostOnly: false, path: '/', secure: true, httpOnly: false, session: false, expirationDate: YEAR },
   { name: 'SID', value: 'evil', domain: 'google.com.evil.example', hostOnly: true, path: '/', secure: true, httpOnly: false, session: false, expirationDate: YEAR },
   { name: 'SID', value: 'country', domain: '.google.co.kr', hostOnly: false, path: '/', secure: false, httpOnly: false, session: false, expirationDate: YEAR },
-])
+], opts)
 // The host on two sessions — the app window's (default) and the person's partition — with one live tab (no Electron window is made)
-function carryHost({ dir, main, part, server = 'https://acme.process-gpt.io/lite', authOrigins = ['https://auth.example'] }) {
+function carryHost({ dir, main, part, server = 'https://acme.process-gpt.io/lite' }) {
   const ses = { ...part, webRequest: { onBeforeRequest() {}, onBeforeSendHeaders() {} }, setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDisplayMediaRequestHandler() {}, on() {} }
   const electron = { BrowserWindow: { fromWebContents: () => null }, session: { fromPartition: () => ses, defaultSession: main }, app: { getPath: () => dir } }
-  const host = createBrowserHost({ electron, tmp: os.tmpdir(), appServer: () => ({ server, authOrigins }) })
+  const host = createBrowserHost({ electron, tmp: os.tmpdir(), appServer: () => ({ server, authOrigins: AUTH }) })
   const win = { isDestroyed: () => false, isVisible: () => false }
   const tab = { id: 1, win, wc: { getURL: () => 'about:blank', getTitle: () => '' }, cdp: { on() {}, off() {}, send: async () => ({}), waitStage: async () => {} } }
   Object.assign(host.state, { tabs: [tab], active: tab })
   return host
 }
-const record = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'browser-google.json'), 'utf8'))
+// a task the person is there for: open (as the server does), then begin without noPrivate
+const attended = async (host, user = 'u-1', email = '') => { await host.open({ user, email }); await host.begin({}); await host.idle({}) }
+// the window completes a Google sign-in into the Lite sign-in (main.js guard → signInWatch), then that person pairs (→ bindSignedIn)
+async function signedInWithGoogle(main, person, file, watch = googleSignIn.signInWatch()) {
+  assert.equal(watch.saw('https://acme.process-gpt.io/lite/login', { authOrigins: AUTH }), null)
+  assert.equal(watch.saw('https://auth.example/auth/v1/authorize?provider=google', { authOrigins: AUTH }), null)
+  assert.equal(watch.saw('https://accounts.google.com/o/oauth2/v2/auth?client_id=x', { authOrigins: AUTH }), 'google')
+  assert.equal(watch.saw('https://auth.example/auth/v1/callback?code=c&state=s', { authOrigins: AUTH }), 'done')
+  assert.equal(watch.take(), true)
+  return googleSignIn.bindSignedIn({ from: main, person, file })
+}
+const recordOf = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'browser-google.json'), 'utf8'))
+const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'pgl-google-'))
 
-test('Google 로그인 이어 쓰기: 작업 브라우저에 Google 로그인이 없으면 앱 창의 Google 쿠키만 속성 그대로 옮긴다 — Lite · Supabase · 다른 사이트 쿠키는 없음', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pgl-google-'))
+test('Google 로그인 이어 쓰기: 앱 창에서 Google 로그인을 마치고 바로 짝지은 사람의 작업 — 작업 브라우저에 Google 쿠키만 속성 그대로, Lite · Supabase · 다른 사이트 쿠키는 없음', async () => {
+  const dir = tmpDir()
   try {
     const main = windowJar(), part = jar()
+    const file = googleSignIn.recordFile(dir)
+    assert.equal(await signedInWithGoogle(main, 'u-1', file), 'bound')
     const host = carryHost({ dir, main, part })
-    const r = await host.open({ user: 'u-1' })
-    assert.equal(r.google, 'carried', '열기의 답이 이어 썼다고 알린다(계정 이름은 없음)')
+    await host.open({ user: 'u-1' })
+    assert.deepEqual(part.sets, [], '열기만으로는 옮기지 않는다')
+    await host.begin({})
     assert.deepEqual(part.list.map((c) => `${c.domain} ${c.name}`).sort(),
       ['.google.com NID', '.google.com SID', '.google.com __Secure-1PSID', '.google.com __Secure-3PSID', 'accounts.google.com OTZ', 'accounts.google.com __Host-1PLSID'])
-    assert.ok(part.sets.every((d) => /^https:\/\/([a-z0-9-]+\.)*google\.com\//.test(d.url)), part.sets.map((d) => d.url).join(' '))
     for (const leak of ['supabase-secret', 'lite-secret', 'not-google', 'evil', 'country', 'gone']) assert.ok(!part.list.some((c) => c.value === leak), leak)
     // as they were: host-only stays host-only (no domain for __Host-), expiry kept, a session cookie stays one, secure · httpOnly · sameSite kept
     const set = Object.fromEntries(part.sets.map((d) => [d.name, d]))
@@ -668,86 +701,180 @@ test('Google 로그인 이어 쓰기: 작업 브라우저에 Google 로그인이
     assert.deepEqual(set['__Secure-3PSID'], { url: 'https://google.com/', name: '__Secure-3PSID', value: '3p-a', path: '/', secure: true, httpOnly: true, domain: '.google.com', expirationDate: YEAR, sameSite: 'no_restriction' })
     assert.equal('expirationDate' in set.OTZ, false, '세션 쿠키는 세션 쿠키로')
     assert.deepEqual([set.OTZ.sameSite, set.SID.secure, set.SID.httpOnly], ['strict', false, false])
-    // the record keeps a hash of the sign-in, never a cookie
-    const rec = record(dir)
+    // the record: the person's id and a hash of the sign-in — no cookie, no email; written whole (0600, no temporary file left)
+    const rec = recordOf(dir)
     assert.deepEqual(Object.values(rec.owners), ['u-1'])
     assert.match(rec.carried['u-1'], /^[0-9a-f]{32}$/)
-    assert.ok(!/sid-a|1p-a|3p-a|ls-a/.test(fs.readFileSync(path.join(dir, 'browser-google.json'), 'utf8')))
-    // the next open (signed in now): nothing more
+    assert.ok(!/sid-a|1p-a|3p-a|ls-a|@/.test(fs.readFileSync(file, 'utf8')))
+    if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600)
+    assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')), [])
+    assert.deepEqual(main.sets, [], '앱 창의 세션에는 아무것도 쓰지 않는다')
+    // the next task (signed in now): nothing more
     part.sets.length = 0
-    assert.equal((await host.open({ user: 'u-1' })).google, undefined)
+    await host.idle({})
+    await host.begin({})
     assert.equal(part.sets.length, 0)
     // the person signed out of Google in the task browser: the same sign-in is not put back by itself …
     part.drop([...googleSignIn.SIGNED_IN])
-    assert.equal((await host.open({ user: 'u-1' })).google, undefined)
+    await host.begin({})
     assert.equal(part.sets.length, 0, '같은 로그인은 한 번만')
-    // … a new sign-in of the app window is carried again
+    // … a new sign-in the window completes is carried again
     const again = windowJar('b')
-    const host2 = carryHost({ dir, main: again, part })
-    assert.equal((await host2.open({ user: 'u-1' })).google, 'carried')
-    assert.ok(part.list.some((c) => c.name === 'SID' && c.value === 'sid-b'))
+    assert.equal(await signedInWithGoogle(again, 'u-1', file), 'bound')
+    await attended(carryHost({ dir, main: again, part }))
+    assert.ok(part.has('SID', 'sid-b'))
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
 
-test('Google 로그인 이어 쓰기: 작업 브라우저에서 사람이 직접 한 Google 로그인(다른 계정일 수 있음)은 덮어쓰지도 더하지도 않는다', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pgl-google-'))
-  try {
-    const main = windowJar()
-    const own = { name: '__Secure-1PSID', value: 'my-other-account', domain: '.google.com', hostOnly: false, path: '/', secure: true, httpOnly: true, session: false, expirationDate: YEAR, sameSite: 'unspecified' }
-    const part = jar([own, { name: 'NID', value: 'mine', domain: '.google.com', hostOnly: false, path: '/', secure: true, httpOnly: true, session: false, expirationDate: YEAR }])
-    const r = await carryHost({ dir, main, part }).open({ user: 'u-1' })
-    assert.equal(r.google, undefined)
-    assert.deepEqual(part.sets, [], '쿠키를 하나도 쓰지 않았다')
-    assert.deepEqual(part.list.map((c) => c.value), ['my-other-account', 'mine'])
-    assert.equal(fs.existsSync(path.join(dir, 'browser-google.json')), false)
-  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
-})
-
-test('Google 로그인 이어 쓰기: 앱 창에 Google 로그인이 없으면 아무것도 옮기지 않는다(로그인 아닌 Google 쿠키만 있어도) — 쿠키를 못 읽는 세션 · 기록할 곳이 없어도 열기는 그대로', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pgl-google-'))
-  try {
-    const main = jar([{ name: 'NID', value: 'nid', domain: '.google.com', hostOnly: false, path: '/', secure: true, httpOnly: true, session: false, expirationDate: YEAR },
-      { name: 'sb-access-token', value: 'supabase-secret', domain: 'auth.example', hostOnly: true, path: '/', secure: true, httpOnly: true, session: true }])
-    const part = jar()
-    assert.equal((await carryHost({ dir, main, part }).open({ user: 'u-1' })).google, undefined)
-    assert.deepEqual(part.sets, [])
-    assert.equal(fs.existsSync(path.join(dir, 'browser-google.json')), false)
-    // (an expired sign-in is none either)
-    const expired = jar(windowJar().list.map((c) => ({ ...c, session: false, expirationDate: 1000 })))
-    assert.equal((await carryHost({ dir, main: expired, part }).open({ user: 'u-1' })).google, undefined)
-    assert.deepEqual(part.sets, [])
-    // a session without cookies (the tests' own fakes), no default session, no profile folder: nothing, and the browser opens
-    assert.equal((await carryHost({ dir, main: {}, part }).open({ user: 'u-1' })).shown, false)
-    assert.deepEqual(await googleSignIn.carry({ from: windowJar(), to: part, person: 'u-1', file: '' }), { skipped: 'no-record' })
-    assert.deepEqual(part.sets, [])
-  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
-})
-
-test('Google 로그인 이어 쓰기: 한 사람의 것 — 앱에서 로그아웃한 사람이 남긴 Google 로그인 · 이미 다른 사람에게 옮긴 로그인은 다른 사람의 브라우저에 옮기지 않는다', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pgl-google-'))
+test('Google 로그인 이어 쓰기(B1): 묶이지 않은 로그인은 옮기지 않는다 — 업데이트 전부터 있던 로그인 · 로그아웃 없이 끝난 세션 뒤의 다른 사람 · 저절로 다시 짝지은 다른 사람', async () => {
+  const dir = tmpDir()
   const file = googleSignIn.recordFile(dir)
   try {
-    // A signed in to the app with Google and signed out of it (main.js pgl:runner:forget → noteOwner); B signs in on the same PC
+    // a sign-in already in the window when the app was updated: nobody's — no carry (no email to check either)
+    const before = windowJar('old'), p0 = jar()
+    await attended(carryHost({ dir, main: before, part: p0 }))
+    assert.deepEqual(p0.sets, [])
+    assert.deepEqual((await googleSignIn.carry({ from: before, to: p0, person: 'u-1', file })), { skipped: 'unbound' })
+    // A completes a Google sign-in and pairs; A's Lite session ends without a sign-out (no forget); B signs in by an email code and the
+    // page pairs this PC for B — no Google sign-in was completed for B: B's browser does not get A's
     const main = windowJar('a')
-    assert.equal(await googleSignIn.noteOwner({ from: main, person: 'u-a', file }), true)
-    assert.equal(await googleSignIn.noteOwner({ from: main, person: 'u-b', file }), false, '이미 주인이 있다')
-    const partB = jar()
-    assert.equal((await carryHost({ dir, main, part: partB }).open({ user: 'u-b' })).google, undefined)
-    assert.deepEqual(partB.sets, [])
-    // A's own browser does get it
-    const partA = jar()
-    assert.equal((await carryHost({ dir, main, part: partA }).open({ user: 'u-a' })).google, 'carried')
-    // carried to C first, then D asks: no
-    const other = windowJar('c'), partC = jar(), partD = jar()
-    assert.deepEqual(await googleSignIn.carry({ from: other, to: partC, person: 'u-c', file }), { carried: 6 })
-    assert.deepEqual(await googleSignIn.carry({ from: other, to: partD, person: 'u-d', file }), { skipped: 'someone-else' })
-    assert.deepEqual(partD.sets, [])
-    // nothing to note when the window has no Google sign-in
-    assert.equal(await googleSignIn.noteOwner({ from: jar(), person: 'u-a', file }), false)
-    // a host the task browser may not go to (policy.js agentMay — the Lite app or its sign-in) gets no cookie, even under google.com
-    const partE = jar()
-    await googleSignIn.carry({ from: windowJar('e'), to: partE, person: 'u-e', file, may: (h) => h !== 'accounts.google.com' })
-    assert.ok(partE.list.length && partE.list.every((c) => c.domain === '.google.com'), partE.list.map((c) => c.domain).join(' '))
+    const watch = googleSignIn.signInWatch()
+    assert.equal(await signedInWithGoogle(main, 'u-a', file, watch), 'bound')
+    assert.equal(watch.take(), false, 'B 의 짝짓기 — 방금 마친 Google 로그인이 없다')
+    const pB = jar()
+    await attended(carryHost({ dir, main, part: pB }), 'u-b')
+    assert.deepEqual(pB.sets, [])
+    // a binding never moves to another person
+    assert.equal(await googleSignIn.bindSignedIn({ from: main, person: 'u-b', file }), 'taken')
+    assert.equal(recordOf(dir).owners[googleSignIn.fingerprint(main.list)], 'u-a')
+    // the callback must follow accounts.google.com, without an error, on the server's sign-in origin, and a pairing must follow soon
+    let t = 1_000_000
+    const w = googleSignIn.signInWatch({ now: () => t })
+    assert.equal(w.saw('https://auth.example/auth/v1/callback?code=c', { authOrigins: AUTH }), null, 'Google 을 거치지 않았다')
+    w.saw('https://accounts.google.com/signin', { authOrigins: AUTH })
+    assert.equal(w.saw('https://auth.example/auth/v1/callback?error=access_denied', { authOrigins: AUTH }), null)
+    assert.equal(w.saw('https://other.example/auth/v1/callback?code=c', { authOrigins: AUTH }), null, '서버의 로그인 출처가 아니다')
+    assert.equal(w.saw('https://auth.example/auth/v1/callback?code=c', { authOrigins: AUTH }), 'done')
+    t += googleSignIn.BIND_MS + 1
+    assert.equal(w.take(), false, '한참 뒤의 짝짓기')
+    w.saw('https://accounts.google.com/signin', { authOrigins: AUTH })
+    t += googleSignIn.PASS_MS + 1
+    assert.equal(w.saw('https://auth.example/auth/v1/callback?code=c', { authOrigins: AUTH }), null, 'Google 을 거친 지 오래')
+    w.saw('https://accounts.google.com/signin', { authOrigins: AUTH })
+    w.saw('https://auth.example/auth/v1/callback?code=c', { authOrigins: AUTH })
+    w.reset()
+    assert.equal(w.take(), false, '로그아웃이 지운다')
+    // nothing to bind when the window has no Google sign-in
+    assert.equal(await googleSignIn.bindSignedIn({ from: jar(), person: 'u-a', file }), 'none')
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('Google 로그인 이어 쓰기(B1): Google 의 계정 목록(앱 창의 쿠키로)에 계정이 꼭 하나이고 그 이메일이 Lite 사람의 것일 때만 — 여럿 · 다름 · 읽지 못함 · 이메일 없음은 옮기지 않는다', async () => {
+  const dir = tmpDir()
+  const file = googleSignIn.recordFile(dir)
+  try {
+    // the welcome's email (protocol.js — not the open's own arguments)
+    const opened = []
+    const svc = new BrowserService({ driver: { opened: () => true, at: () => null, open: async (a) => { opened.push(a); return { shown: false } } }, send: () => true, user: () => ({ id: 'u-1', email: 'Me@Acme.example' }) })
+    await svc.handle({ type: 'browser', id: 'o', op: 'open', args: { user: 'u-1', email: 'someone@else.example' } })
+    assert.equal(opened[0].email, 'Me@Acme.example')
+    const main = windowJar('a', { accounts: ['me@acme.example'] }), part = jar()
+    await attended(carryHost({ dir, main, part }), 'u-1', 'Me@Acme.example')
+    assert.ok(part.has('SID', 'sid-a'), '이메일이 같다(대소문자 무시)')
+    assert.deepEqual(main.fetched.map(([u, o]) => [u, o.credentials]), [[googleSignIn.LIST_ACCOUNTS, 'include']], '앱 창의 세션으로 묻는다')
+    assert.deepEqual(part.fetched, [], '작업 브라우저의 세션으로는 묻지 않는다')
+    assert.deepEqual(Object.values(recordOf(dir).owners), ['u-1'])
+    assert.ok(!/acme\.example/i.test(fs.readFileSync(file, 'utf8')), '이메일은 남기지 않는다')
+    // no carry: several accounts (one of them the person's), another email, an answer that cannot be read, no answer, no email
+    for (const [accounts, email, why] of [[['me@acme.example', 'other@gmail.com'], 'me@acme.example', 'several'], [['other@gmail.com'], 'me@acme.example', 'unbound'],
+      ['garbled', 'me@acme.example', 'unbound'], [undefined, 'me@acme.example', 'unbound'], [['me@acme.example'], '', 'unbound']]) {
+      const m = windowJar(`x-${why}-${email}`, { accounts }), p = jar()
+      assert.deepEqual(await googleSignIn.carry({ from: m, to: p, person: 'u-2', email, file }), { skipped: why }, JSON.stringify(accounts))
+      assert.deepEqual(p.sets, [])
+    }
+    // several accounts are not carried even when the window completed the sign-in here
+    const multi = windowJar('m', { accounts: ['a@x.example', 'b@y.example'] }), pm = jar()
+    assert.equal(await signedInWithGoogle(multi, 'u-3', file), 'bound')
+    assert.deepEqual(await googleSignIn.carry({ from: multi, to: pm, person: 'u-3', file }), { skipped: 'several' })
+    // the answer's shape: anything else is not read
+    assert.deepEqual(googleSignIn.parseListAccounts('["gaia.l.a.r",[["gaia.l.a",1,"N","a@b.example"]]]'), [{ email: 'a@b.example' }])
+    for (const bad of ['', '[]', '["gaia.l.a.r",{}]', '["x",[]]', '["gaia.l.a.r",[["gaia.l.a",1,"N","not-an-email"]]]', '["gaia.l.a.r",[["other",1,"N","a@b.example"]]]']) assert.equal(googleSignIn.parseListAccounts(bad), null, bad)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('Google 로그인 이어 쓰기(B2): 사람이 없는 작업(noPrivate) · 열기만 · 이 PC 에 창이 보이는 동안 · 작업 브라우저의 자기 로그인 — 옮기지 않는다', async () => {
+  const dir = tmpDir()
+  const file = googleSignIn.recordFile(dir)
+  try {
+    const main = windowJar()
+    await signedInWithGoogle(main, 'u-1', file)
+    const part = jar()
+    const host = carryHost({ dir, main, part })
+    await host.open({ user: 'u-1' })
+    await host.begin({ noPrivate: true })
+    assert.deepEqual(part.sets, [], '사람이 없는 작업')
+    await host.idle({})
+    host.state.shown = true
+    await host.begin({})
+    assert.deepEqual(part.sets, [], '창이 이 PC 에 보이는 동안(로그인하는 중일 수 있다)')
+    host.state.shown = false
+    await host.idle({})
+    await host.begin({})
+    assert.ok(part.has('SID', 'sid-a'), '사람이 있는 작업에서')
+    // a Google sign-in the person made in the task browser themselves (maybe another account): neither overwritten nor added to
+    const own = jar([{ name: '__Secure-1PSID', value: 'my-other-account', domain: '.google.com', hostOnly: false, path: '/', secure: true, httpOnly: true, session: false, expirationDate: YEAR },
+      { name: 'NID', value: 'mine', domain: '.google.com', hostOnly: false, path: '/', secure: true, httpOnly: true, session: false, expirationDate: YEAR }])
+    await attended(carryHost({ dir, main, part: own }))
+    assert.deepEqual(own.sets, [])
+    assert.deepEqual(own.list.map((c) => c.value), ['my-other-account', 'mine'])
+    // no Google sign-in in the window (a signed-out visit's cookies only), or an expired one: nothing
+    const none = jar([{ name: 'NID', value: 'nid', domain: '.google.com', hostOnly: false, path: '/', secure: true, httpOnly: true, session: false, expirationDate: YEAR }]), p2 = jar()
+    await attended(carryHost({ dir, main: none, part: p2 }))
+    const expired = jar(signIn('e').map((c) => ({ ...c, expirationDate: 1000 })))
+    await attended(carryHost({ dir, main: expired, part: p2 }))
+    assert.deepEqual(p2.sets, [])
+    // a session without cookies (the tests' own fakes), no profile folder: nothing, and the browser opens
+    assert.equal((await carryHost({ dir, main: {}, part: p2 }).open({ user: 'u-1' })).shown, false)
+    assert.deepEqual(await googleSignIn.carry({ from: main, to: p2, person: 'u-1', file: '' }), { skipped: 'no-record' })
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('Google 로그인 이어 쓰기(S1 · S2): 읽지 못하는 기록이면 옮기지도 묶지도 않고, 쓰기 직전에 다시 읽고, 일부만 들어가면 넣은 것을 빼고 바꾼 것은 되돌린다', async () => {
+  const dir = tmpDir()
+  const file = googleSignIn.recordFile(dir)
+  try {
+    const main = windowJar()
+    // a record that cannot be read: fail closed, and it stays as it is
+    fs.writeFileSync(file, '{"owners": {broken')
+    assert.equal(await googleSignIn.bindSignedIn({ from: main, person: 'u-1', file }), 'record')
+    const p = jar()
+    assert.deepEqual(await googleSignIn.carry({ from: main, to: p, person: 'u-1', file }), { skipped: 'record' })
+    assert.deepEqual(p.sets, [])
+    assert.equal(fs.readFileSync(file, 'utf8'), '{"owners": {broken')
+    fs.writeFileSync(file, '["not", "a", "record"]')
+    assert.equal(await googleSignIn.bindSignedIn({ from: main, person: 'u-1', file }), 'record')
+    fs.rmSync(file)
+    // read again just before writing: what another writer put there meanwhile stays
+    assert.equal(await googleSignIn.bindSignedIn({ from: main, person: 'u-1', file }), 'bound')
+    const rec = recordOf(dir)
+    rec.owners.feedfacefeedfacefeedfacefeedface = 'u-9'
+    fs.writeFileSync(file, JSON.stringify(rec))
+    assert.equal((await googleSignIn.carry({ from: main, to: p, person: 'u-1', file })).carried, 6)
+    assert.equal(recordOf(dir).owners.feedfacefeedfacefeedfacefeedface, 'u-9')
+    // a partial copy (one sign-in cookie refused): what was set comes out, what it replaced goes back, nothing counts as carried
+    const fp = googleSignIn.fingerprint(main.list)
+    const partial = jar([{ name: 'NID', value: 'mine', domain: '.google.com', hostOnly: false, path: '/', secure: true, httpOnly: true, session: false, expirationDate: YEAR, sameSite: 'lax' }],
+      { refuse: ['__Secure-3PSID'] })
+    assert.deepEqual(await googleSignIn.carry({ from: main, to: partial, person: 'u-1b', file, email: '' }), { skipped: 'someone-else' }, '(u-1 의 로그인)')
+    const main2 = windowJar('p')
+    assert.equal(await googleSignIn.bindSignedIn({ from: main2, person: 'u-2', file }), 'bound')
+    assert.deepEqual(await googleSignIn.carry({ from: main2, to: partial, person: 'u-2', file }), { skipped: 'failed' })
+    assert.deepEqual(partial.list.map((c) => `${c.name}=${c.value}`), ['NID=mine'], '앞의 것 그대로')
+    assert.equal(recordOf(dir).carried['u-2'], undefined)
+    assert.ok(recordOf(dir).carried['u-1'] === fp)
+    // the address cookies.set gets is the cookie's own host
+    assert.equal(googleSignIn.toSet({ name: 'x', value: '1', domain: '.google.com', path: '/a' }).url, 'https://google.com/a')
+    for (const domain of ['google.com:8080', 'goo gle.com', 'x@google.com', '']) assert.equal(googleSignIn.toSet({ name: 'x', value: '1', domain, path: '/' }), null, domain)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
 

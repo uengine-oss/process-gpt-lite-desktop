@@ -3,8 +3,9 @@
 // 내 PC에서」). Electron's own Chromium, in windows hidden by default (one per tab), each driven through its webContents.debugger
 // (cdp.js) — no debugging port, no extra browser to install, and nothing that marks it as automated. Its session is the person's own
 // partition (persist:pgl-browser-<person>): sign-ins made here stay on this PC and are there for the next task, apart from the app's
-// own window (it shows the Lite web app, in the default session). One thing crosses (0.2.10): the window's Google sign-in, copied in
-// when this partition has none of its own — Google's cookies only, never the Lite app's or its sign-in's (googleSignIn.js).
+// own window (it shows the Lite web app, in the default session). One thing crosses (0.2.10): the window's Google sign-in, copied in at
+// the start of a task the person is there for when this partition has none of its own and the sign-in is that person's — Google's
+// cookies only, never the Lite app's or its sign-in's (googleSignIn.js).
 //   · 「이 PC에서 보기」: the tab's window shows on this PC (show); the person can work it directly — that is takeover on the PC. Closing it
 //     hides it again.
 //   · The live view: the tab's screencast, at most one frame per live.minMs, to the server (browser-frame) → every viewer's card.
@@ -116,7 +117,7 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
   const state = { user: null, partition: null, tabs: [], active: null, live: { minMs: 333, width: 1024, height: 640 }, snap: { maxEls: 120, maxText: 3000, budgetMs: 1500 },
     step: { navMs: 20000, settleMs: 1500, snapMs: 6000, shotMs: 6000, pickerMs: 8000 }, frameOf: new Map(), shown: false, seq: 0, quitting: false, files: new Set(),
     busy: false, noPrivate: false, popups: 0, coming: 0, dialogs: [], refused: [], toldAt: 0, ensuring: null, replacing: null, names: new Map(), here: new Map(),
-    ends: new Map(), marked: new Map() }
+    ends: new Map(), marked: new Map(), email: '', googleAccounts: new Map() }
   // (this PC's names: its own, and the names resolved to it a moment ago — here)
   const hereNames = () => { const now = Date.now(), out = []; for (const [h, x] of state.here) if (x.here && x.until > now) out.push(h); return out }
   const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : [])
@@ -270,16 +271,20 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
     done[state.partition] = [...had].slice(-50)
     try { fs.writeFileSync(file, JSON.stringify(done), { mode: 0o600 }) } catch (e) { log('[browser] clearing', e.message) }
   }
-  // The app window's Google sign-in into this person's session, when it has none (googleSignIn.js carry: the rules) → 'carried' or null.
-  // The window's session is the default one (main.js — the Lite web app); cookies only for hosts this browser may go to (mayGo).
-  async function carryGoogle(ses, user) {
+  // The app window's Google sign-in into this person's session, when it has none and it is theirs (googleSignIn.js carry: the rules) →
+  // 'carried' or null. Only begin calls it, for a task the person is there for; not while a window of this browser is shown on this PC (the
+  // person may be signing in there — they sign in themselves). The window's session is the default one (main.js — the Lite web app);
+  // cookies only for hosts this browser may go to (mayGo); the person's email is the server's welcome's (protocol.js — '' when it says none)
+  async function carryGoogle() {
+    if (state.shown || !state.partition || !state.user) return null
     let dir = ''
     try { dir = electron.app?.getPath('userData') || '' } catch { /* no profile folder: nothing is carried */ }
     const from = electronSession.defaultSession
-    if (!dir || !from || !ses) return null
-    const r = await googleSignIn.carry({ from, to: ses, person: user, file: googleSignIn.recordFile(dir), may: (h) => mayGo(`https://${h}/`), log })
-      .catch((e) => ({ skipped: `error: ${String(e?.message || e).slice(0, 80)}` }))
-    if (r.carried) log(`[browser] the app window's Google sign-in carried into this browser (${r.carried} cookies)`)
+    const to = electronSession.fromPartition(state.partition)
+    if (!dir || !from || !to) return null
+    const r = await googleSignIn.carry({ from, to, person: state.user, email: state.email, file: googleSignIn.recordFile(dir), may: (h) => mayGo(`https://${h}/`), log,
+      cache: state.googleAccounts }).catch((e) => ({ skipped: `error: ${String(e?.message || e).slice(0, 80)}` }))
+    if (r.carried) log(`[browser] the app window's Google sign-in carried into this browser (${r.carried} cookies, ${r.by})`)
     else if (r.skipped !== 'none' && r.skipped !== 'own') log(`[browser] the app window's Google sign-in not carried: ${r.skipped}`)
     return r.carried ? 'carried' : null
   }
@@ -702,7 +707,7 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
     opened: () => !!state.partition,
     ensureTab,
     at,
-    async open({ user, live, snap, step } = {}) {
+    async open({ user, live, snap, step, email = '' } = {}) {
       if (live) state.live = { minMs: Math.max(100, Number(live.minMs) || 333), width: Number(live.width) || 1024, height: Number(live.height) || 640 }
       if (snap) state.snap = { ...state.snap, ...snap }
       if (step) state.step = { ...state.step, ...step }
@@ -710,17 +715,16 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
       // the same person's browser stays (a link that came back finds its page); another person's goes first
       if (state.partition && state.partition !== partition) await host.close()
       state.user = user
+      // (the Lite person's email, as the server's welcome gives it — only to tell whether the window's Google sign-in is theirs)
+      state.email = typeof email === 'string' ? email.slice(0, 320) : ''
       state.partition = partition
       prepare(electronSession.fromPartition(partition))
       await clearAppStorage(electronSession.fromPartition(partition)).catch((e) => log('[browser] clearing', e.message))
-      // (0.2.10: the app window's Google sign-in, when this browser has none of its own — before the first page, which then finds it.
-      // Only Google's cookies, never the Lite app's or its sign-in's; once per sign-in; one person's — googleSignIn.js)
-      const google = await carryGoogle(electronSession.fromPartition(partition), user)
       if (!liveTab()) {
         const t = await addTab(windowFor())
         await follow(t)
       } else await startLive(state.active).catch(() => {})
-      return { shown: state.shown, ...(google ? { google } : {}) }
+      return { shown: state.shown }
     },
     // a task takes this browser: frames and downloads go to the server from now; noPrivate — a task nobody watches: not this PC's network
     async begin({ noPrivate = false } = {}) {
@@ -729,6 +733,9 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
       state.popups = 0
       state.dialogs = []
       state.refused = []
+      // (0.2.10: a task the person is there for — the app window's Google sign-in, when this browser has none and it is theirs; before
+      // the task's first page. Never for a task nobody watches — googleSignIn.js)
+      if (!state.noPrivate) await carryGoogle()
       await ensureTab()
       if (state.active && !state.active.cast) await startLive(state.active).catch(() => {})
       return true
@@ -972,6 +979,7 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
       // (the next open names the person again: no partition is kept from this one)
       state.partition = null
       state.user = null
+      state.email = ''
       state.busy = false
       state.noPrivate = false
       for (const d of state.files) fs.promises.rm(d, { recursive: true, force: true }).catch(() => {})
