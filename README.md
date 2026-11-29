@@ -11,7 +11,7 @@ Process GPT Lite 서버 하나를 창 하나로 여는 데스크톱 앱(Electron
 창을 띄우는 기능 외에도 브라우저만으로는 할 수 없는 일을 이 컴퓨터에서 수행합니다.
 
 - **알림 · 트레이** — 웹 앱의 알림은 시스템 알림으로, 기다리는 카드 수는 Dock · 작업 표시줄 · 트레이 아이콘의 숫자로 보여 줍니다.
-- **로컬 에이전트** — 프로세스의 단계와 채팅을 이 컴퓨터에 설치된 사용자의 Claude Code · Codex로 실행합니다. 사용자의 로그인과 설정을 그대로 사용합니다.
+- **로컬 에이전트** — 프로세스의 단계와 채팅을 이 컴퓨터에 설치된 사용자의 Claude Code · Codex로 실행합니다. 사용자의 로그인과 설정을 그대로 사용합니다. 단계에 정해 둔 템플릿 폴더는 작업 폴더 안에 읽기 전용으로 받아 둡니다(0.2.12).
 - **이 PC 의 브라우저** — 서버의 브라우저 에이전트가 하는 사이트 작업을 이 컴퓨터의 숨은 창에서 실행합니다.
 - **내 PC 폴더 올리기 · 작업본** — 사용자가 선택하고 확인한 폴더만 Lite의 공유 폴더로 올리고, 공유 폴더의 변형을 이 컴퓨터에서 수정합니다.
 
@@ -94,7 +94,7 @@ A desktop app (Electron) that opens one Process GPT Lite server in a window of i
 Besides the window, it does on this computer what a browser tab cannot:
 
 - **Notifications and tray** — the web app's notifications become system notifications; the number of waiting cards shows on the Dock, taskbar and tray icon.
-- **Local agents** — process steps and chats run in the person's own Claude Code or Codex installed on this computer, with their own sign-in and settings.
+- **Local agents** — process steps and chats run in the person's own Claude Code or Codex installed on this computer, with their own sign-in and settings. A step's template folders are placed, read only, inside its work folder (0.2.12).
 - **This PC's browser** — the server's browser agent can do its website tasks in a hidden window on this computer.
 - **Folders from this PC and working copies** — only folders the person picks and confirms are uploaded as Lite shared folders; variations of a shared folder can be edited here.
 
