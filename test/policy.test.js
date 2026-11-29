@@ -133,16 +133,23 @@ test('웹 앱의 화면만 앱 창에서 — 정적 파일 · 다른 앱(/craft 
     assert.equal(windowFor(u, company), 'main', u)
 })
 
-test('앱 창에서 여는 화면은 웹 앱 라우터의 경로 그대로 — 이 목록은 src/main.js 의 routes 와 같다, 점이 든 경로도 화면, 로그인 돌아오는 곳은 어디서도', () => {
+test('앱 창에서 여는 화면은 웹 앱 라우터의 경로 그대로 — 이 목록은 src/main.js 의 routes 와 같다, 점이 든 경로도 화면, 로그인 돌아오는 곳은 어디서도', (t) => {
   const fs = require('node:fs')
   const path = require('node:path')
   const { APP_SCREENS, NOT_FROM_LINKS } = require('../src/policy')
-  const src = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main.js'), 'utf8')
+  // the web app's router (Lite's src/main.js): in a Lite checkout named by PGL_LITE_DIR (this repository was the Lite repository's
+  // desktop/ folder) — without one, the list is not compared here; the rest of the test still runs
+  const lite = process.env.PGL_LITE_DIR ? path.resolve(process.env.PGL_LITE_DIR) : path.join(__dirname, '..', '..')
+  const webMain = path.join(lite, 'src', 'main.js')
+  const src = fs.existsSync(webMain) ? fs.readFileSync(webMain, 'utf8') : ''
   const start = src.indexOf('const routes = [')
-  const block = src.slice(start, src.indexOf('\n]', start))
-  assert.ok(start > 0 && block.length > 100, 'src/main.js routes')
-  const firsts = new Set([...block.matchAll(/path: '([^']*)'/g)].map((m) => m[1].split('/')[1] || ''))
-  assert.deepEqual([...firsts].sort(), [...APP_SCREENS, ...NOT_FROM_LINKS].sort(), 'desktop/src/policy.js APP_SCREENS 를 src/main.js 의 routes 와 같게')
+  if (start < 0) t.diagnostic('no Lite web app to compare APP_SCREENS with (set PGL_LITE_DIR to a Lite checkout)')
+  else {
+    const block = src.slice(start, src.indexOf('\n]', start))
+    assert.ok(block.length > 100, 'src/main.js routes')
+    const firsts = new Set([...block.matchAll(/path: '([^']*)'/g)].map((m) => m[1].split('/')[1] || ''))
+    assert.deepEqual([...firsts].sort(), [...APP_SCREENS, ...NOT_FROM_LINKS].sort(), 'src/policy.js APP_SCREENS 를 Lite 웹 앱 src/main.js 의 routes 와 같게')
+  }
   const company = { server: 'https://acme.process-gpt.io/lite', authOrigins: [] }
   for (const u of ['https://acme.process-gpt.io/lite/folders/report.v2', 'https://acme.process-gpt.io/lite/folders/a.b/v/c.d', 'https://acme.process-gpt.io/lite/context/x.y',
     'https://acme.process-gpt.io/lite/settings/accounts']) assert.equal(windowFor(u, company), 'main', u)

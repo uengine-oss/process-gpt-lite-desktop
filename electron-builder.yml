@@ -1,16 +1,19 @@
-# Process GPT Lite desktop — three downloads (CI: .github/workflows/desktop.yml):
+# Process GPT Lite desktop — three downloads (CI: .github/workflows/build.yml):
 #   npm run dist      → release/Process-GPT-Lite-<version>-mac-arm64.dmg · -mac-x64.dmg (and .zip)   (on a Mac)
 #   npm run dist:win  → release/Process-GPT-Lite-<version>-win-x64-setup.exe                         (on Windows)
 # Nothing of Lite is bundled: the app is a window around the server the person chooses (src/main.js).
 appId: org.uengine.processgpt.lite
 productName: Process GPT Lite
-copyright: © 2026 uEngine
+copyright: Copyright © 2026 UENGINE Inc.
 directories:
   output: release
   buildResources: build
 files:
   - src/**
   - package.json
+  # the app's license and notice (Apache-2.0) travel with it
+  - LICENSE
+  - NOTICE
   # the tray (menu bar) icons — src/tray.js (npm run icon: scripts/make-tray.py)
   - resources/**
   # node-pty (the person's CLI in a terminal — src/runner/session.js): N-API prebuilds for mac arm64/x64 and Windows x64/arm64 (ConPTY),
@@ -29,7 +32,7 @@ npmRebuild: false
 publish: null
 mac:
   category: public.app-category.productivity
-  icon: build/icon.png          # npm run icon (from ../public/favicon.svg)
+  icon: build/icon.png          # npm run icon (from build/icon.svg)
   # Apple Silicon and Intel, one package each (node-pty's darwin-arm64 · darwin-x64 prebuilds — both are in each, a few hundred KB)
   target:
     - target: dmg
@@ -55,7 +58,8 @@ dmg:
   contents:
     - { x: 140, y: 190, type: file }
     - { x: 400, y: 190, type: link, path: /Applications }
-# Windows x64: an NSIS installer for the person (no administrator), not code-signed — SmartScreen asks once (README)
+# Windows x64: an NSIS installer for the person (no administrator). Code-signed by SignPath in CI when the project's SignPath
+# secrets are set (.github/workflows/build.yml · CODE_SIGNING_POLICY.md); without them it is unsigned and SmartScreen asks once (README)
 win:
   icon: build/icon.png
   target:

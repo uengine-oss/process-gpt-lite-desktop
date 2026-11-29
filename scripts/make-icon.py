@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""build/icon.png (1024×1024) for electron-builder, from the web app's own icon (public/favicon.svg: a dark rounded
+"""build/icon.png (1024×1024) for electron-builder, from the web app's own icon (build/icon.svg — the same drawing as Lite's public/favicon.svg: a dark rounded
 square with the paper plane). Drawn on the macOS app icon grid — an 824px body with a soft shadow — so it sits in the
 Dock at the size of the other apps (the web app's icon-512.png is full bleed). electron-builder makes .icns/.ico from it.
   python3 scripts/make-icon.py
@@ -9,7 +9,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter
 
 HERE = Path(__file__).resolve().parent
-SVG = HERE.parent.parent / 'public' / 'favicon.svg'
+SVG = HERE.parent / 'build' / 'icon.svg'
 OUT = HERE.parent / 'build' / 'icon.png'
 
 svg = SVG.read_text()

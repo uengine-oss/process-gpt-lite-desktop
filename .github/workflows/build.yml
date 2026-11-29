@@ -1,0 +1,255 @@
+name: Build
+# The desktop app's three downloads, each built and checked on its own system — GitHub-hosted runners only:
+#   macOS Apple Silicon · Intel — macos-latest (arm64): unit tests, both packages (signed ad hoc, not notarized — that needs a paid
+#                                 Apple Developer ID), a smoke of each (the Intel one under Rosetta)
+#   Windows x64                — windows-latest: unit tests, the app folder, [SignPath: the app's executable], the NSIS installer made
+#                                 from that folder, [SignPath: the installer], a smoke of the app and of the installed copy
+#   release (tags v*)          — a draft GitHub release with the packages: the signed installer when there is one, else the unsigned one
+#
+# Signing (CODE_SIGNING_POLICY.md) happens only
+#   · for a v* tag, or a manual run (workflow_dispatch) with "sign" ticked — never for pull requests or branches, and
+#   · when the repository has the secret SIGNPATH_API_TOKEN and the variables SIGNPATH_ORGANIZATION_ID and SIGNPATH_PROJECT_SLUG.
+# Optional variables: SIGNPATH_SIGNING_POLICY_SLUG (default release-signing; a manual run picks its own, default test-signing),
+# SIGNPATH_APP_EXE_CONFIGURATION_SLUG (default app-exe), SIGNPATH_INSTALLER_CONFIGURATION_SLUG (default installer) — the
+# artifact configurations are .signpath/artifact-configurations/*.xml.
+# Each signing request waits until an approver approves it in SignPath. Nothing is cached (SignPath's origin verification: the build is
+# decided by this repository alone).
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: 'Sign the Windows build with SignPath (needs the SignPath secret and variables)'
+        type: boolean
+        default: false
+      signing_policy:
+        description: 'SignPath signing policy for this run'
+        type: choice
+        options: [test-signing, release-signing]
+        default: test-signing
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  # a tag's run may be waiting for a signing approval: never cancelled by another push
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - name: Unit tests
+        run: npm test
+      - name: The tag is the package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - name: Package (arm64 · x64)
+        run: npx electron-builder --mac --arm64 --x64 --publish never
+      - name: Rosetta (to start the Intel package here)
+        run: arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+      - name: Smoke — Apple Silicon
+        run: node scripts/smoke-packaged.js "release/mac-arm64/Process GPT Lite.app" arm64
+      - name: Smoke — Intel
+        run: node scripts/smoke-packaged.js "release/mac/Process GPT Lite.app" x64
+      - name: Disk images are whole
+        run: for f in release/*.dmg; do hdiutil verify "$f"; done
+      - name: What was made
+        run: ls -l release/*.dmg release/*.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Process-GPT-Lite-mac-arm64
+          path: |
+            release/Process-GPT-Lite-*-mac-arm64.dmg
+            release/Process-GPT-Lite-*-mac-arm64.zip
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Process-GPT-Lite-mac-x64
+          path: |
+            release/Process-GPT-Lite-*-mac-x64.dmg
+            release/Process-GPT-Lite-*-mac-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  windows:
+    runs-on: windows-latest
+    # two signing requests, each waiting up to two hours for an approver
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      # SignPath's connector reads this run's job details and downloads the uploaded artifact with this job's GITHUB_TOKEN
+      actions: read
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # 'true' only for a release tag or a manual run that asks for it, and only when SignPath is set up for the repository
+      SIGN: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '' && vars.SIGNPATH_PROJECT_SLUG != '' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.sign)) }}
+      SIGNING_POLICY: ${{ github.event_name == 'workflow_dispatch' && inputs.signing_policy || vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - name: Unit tests
+        run: npm test
+      - name: The version
+        id: version
+        shell: bash
+        run: |
+          v="$(node -p "require('./package.json').version")"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "v$v" != "$GITHUB_REF_NAME" ]]; then echo "tag $GITHUB_REF_NAME is not v$v (package.json)"; exit 1; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "signing: $SIGN ($SIGNING_POLICY)"
+      - name: Package the app folder (x64)
+        run: npx electron-builder --win --x64 --dir --publish never
+
+      # ---- SignPath 1/2: the app's executable, before the installer is made from the folder ----
+      - name: Upload the app's executable for signing
+        id: app-exe
+        if: env.SIGN == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Process-GPT-Lite-win-x64-app-exe-unsigned
+          path: release/win-unpacked/Process GPT Lite.exe
+          if-no-files-found: error
+          retention-days: 3
+      - name: Sign the app's executable (SignPath — waits for an approver)
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_APP_EXE_CONFIGURATION_SLUG || 'app-exe' }}
+          github-artifact-id: ${{ steps.app-exe.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: release/signed-app-exe
+      - name: Put the signed executable into the app folder
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          $exe = 'release\win-unpacked\Process GPT Lite.exe'
+          Copy-Item -Force 'release\signed-app-exe\Process GPT Lite.exe' $exe
+          $s = Get-AuthenticodeSignature $exe
+          Write-Host "$exe — $($s.Status) — $($s.SignerCertificate.Subject)"
+          if ($env:SIGNING_POLICY -eq 'release-signing' -and $s.Status -ne 'Valid') { throw "the executable's signature is $($s.Status)" }
+
+      - name: Smoke — the packed app (ConPTY from app.asar.unpacked, hook, start)
+        run: node scripts/smoke-packaged.js release/win-unpacked x64
+      - name: Package the installer from the app folder (NSIS x64)
+        run: npx electron-builder --win nsis --x64 --prepackaged release/win-unpacked --publish never
+      - name: Upload the installer as built
+        id: installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Process-GPT-Lite-win-x64-unsigned
+          path: release/Process-GPT-Lite-*-win-x64-setup.exe
+          if-no-files-found: error
+          compression-level: 0
+
+      # ---- SignPath 2/2: the installer ----
+      - name: Sign the installer (SignPath — waits for an approver)
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLER_CONFIGURATION_SLUG || 'installer' }}
+          github-artifact-id: ${{ steps.installer.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: release/signed
+      - name: The signed installer is signed
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem release\signed\Process-GPT-Lite-*-win-x64-setup.exe | Select-Object -First 1
+          if (-not $setup) { throw 'SignPath returned no installer' }
+          $s = Get-AuthenticodeSignature $setup.FullName
+          Write-Host "$($setup.Name) — $($s.Status) — $($s.SignerCertificate.Subject)"
+          if ($env:SIGNING_POLICY -eq 'release-signing' -and $s.Status -ne 'Valid') { throw "the installer's signature is $($s.Status)" }
+      - name: Upload the signed installer
+        if: env.SIGN == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Process-GPT-Lite-win-x64-signed
+          path: release/signed/Process-GPT-Lite-*-win-x64-setup.exe
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Smoke — the installed app (silent per-user install; the signed installer when there is one)
+        shell: pwsh
+        run: |
+          $dir = if (Test-Path release\signed) { 'release\signed' } else { 'release' }
+          $setup = Get-ChildItem "$dir\Process-GPT-Lite-*-win-x64-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw 'no setup.exe' }
+          Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
+          $exe = Get-ChildItem -Path "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Process GPT Lite.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw 'the installer did not put Process GPT Lite.exe under %LOCALAPPDATA%\Programs' }
+          Write-Host "installed: $($exe.FullName) — $((Get-AuthenticodeSignature $exe.FullName).Status)"
+          node scripts/smoke-packaged.js $exe.DirectoryName x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: What was made
+        shell: pwsh
+        run: Get-ChildItem release\*.exe, release\signed\*.exe -ErrorAction SilentlyContinue | Format-Table FullName, Length
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [mac, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Process-GPT-Lite-*
+          path: dist
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(dist/Process-GPT-Lite-mac-arm64/* dist/Process-GPT-Lite-mac-x64/*)
+          signed=(dist/Process-GPT-Lite-win-x64-signed/*.exe)
+          if (( ${#signed[@]} )); then files+=("${signed[@]}"); win='signed through SignPath Foundation'
+          else files+=(dist/Process-GPT-Lite-win-x64-unsigned/*.exe); win='not code-signed — SmartScreen asks once (More info › Run anyway)'; fi
+          (( ${#files[@]} >= 5 )) || { echo "missing packages: ${files[*]}"; exit 1; }
+          (cd dist && sha256sum "${files[@]#dist/}") > SHA256SUMS.txt
+          {
+            echo "Process GPT Lite desktop app ${TAG#v}."
+            echo
+            echo "- macOS: Apple Silicon (\`mac-arm64\`) and Intel (\`mac-x64\`), signed ad hoc and not notarized — the first start needs System Settings › Privacy & Security › Open Anyway."
+            echo "- Windows 10 · 11 (64-bit): \`win-x64-setup.exe\`, ${win}."
+            echo
+            echo "Install notes: [README](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.md#installing) · [Code signing policy](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/CODE_SIGNING_POLICY.md) · [Privacy](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/PRIVACY.md)"
+            if (( ${#signed[@]} )); then echo; echo "Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)"; fi
+          } > notes.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "Process GPT Lite Desktop $TAG" --notes-file notes.md "${files[@]}" SHA256SUMS.txt

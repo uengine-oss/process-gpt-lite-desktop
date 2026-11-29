@@ -1,0 +1,26 @@
+# SignPath pipeline policy for the signing policy "release-signing" of the SignPath project "process-gpt-lite-desktop"
+# (https://docs.signpath.io/pipeline-policies · https://docs.signpath.io/trusted-build-systems/github).
+# In SignPath: Pipeline policies › add one with an external definition pointing at this file (or paste it as an internal definition),
+# then add it to the release-signing signing policy — first at level "Log", "Enforce" once a signed release has gone through.
+# Changes to this file are reviewed like the build itself (CODE_SIGNING_POLICY.md).
+github-build-policies:
+  version: '1.0'
+  # a re-run of a tag's run is allowed: a run that timed out waiting for an approval can be started again (SignPath evaluates up to 3)
+  disallow_reruns: false
+  runners:
+    # every job leading up to a signing request runs on a GitHub-hosted runner (SignPath requires this for OSS projects anyway)
+    require_github_hosted: true
+github-scm-policies:
+  version: '1.0'
+  ruleset_constraints:
+    # the branch the release tags are cut from (main) cannot be force-pushed or deleted, by anyone
+    - allow_bypass_actors: false
+      rules:
+        - type: non_fast_forward
+        - type: deletion
+    # with two or more maintainers, also require reviewed pull requests (add a matching GitHub ruleset first):
+    # - allow_bypass_actors: false
+    #   rules:
+    #     - type: pull_request
+    #       parameters:
+    #         required_approving_review_count: 1

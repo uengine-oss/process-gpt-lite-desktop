@@ -300,5 +300,7 @@ test('배지의 읽기: CLI 가 찾는 머리말에 실행 키가 있으면(어�
   assert.deepEqual(RS.frontRuns(CASES.explicitKey), ['allowed-tools'])
   assert.deepEqual(RS.frontRuns('---\nname: x\ndescription: 길다'), [])
   assert.deepEqual(RS.frontRuns('---\nname: x\ndescription: 길다', { truncated: true }), RS.FRONT_RUNS)
-  assert.deepEqual(RS.FRONT_RUNS, require('../../server/lib/folders/kit-places.json').frontMatterRuns)
+  // the same list as the rules file this app ships (src/runner/kit-places.json — a copy of the Lite server's
+  // server/lib/folders/kit-places.json; test/sync.test.js compares the two when PGL_LITE_DIR points at a Lite checkout)
+  assert.deepEqual(RS.FRONT_RUNS, require('../src/runner/kit-places.json').frontMatterRuns)
 })

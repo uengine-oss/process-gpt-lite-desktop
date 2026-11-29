@@ -4,8 +4,16 @@
   "version": "0.2.8",
   "private": true,
   "description": "Process GPT Lite desktop app: a window around a Lite server (company address or a local install)",
-  "author": "uEngine",
-  "license": "SEE LICENSE IN ../LICENSE",
+  "author": "UENGINE Inc.",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/uengine-oss/process-gpt-lite-desktop#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/uengine-oss/process-gpt-lite-desktop.git"
+  },
+  "bugs": {
+    "url": "https://github.com/uengine-oss/process-gpt-lite-desktop/issues"
+  },
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",

@@ -168,9 +168,11 @@ test('규칙 파일: 서버의 것과 같다(kit-places.json · secret-shapes.js
   for (const f of ['kit-places.json', 'secret-shapes.json']) {
     const mine = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'src', 'runner', f), 'utf8'))
     assert.equal(mine.version, 1, f)
-    const theirs = path.join(__dirname, '..', '..', 'server', 'lib', 'folders', f)
-    if (!fs.existsSync(theirs)) { t.diagnostic(`${f}: server copy not there yet`); continue }
-    assert.deepEqual(mine, JSON.parse(fs.readFileSync(theirs, 'utf8')), `desktop/src/runner/${f} 는 server/lib/folders/${f} 의 사본이어야 한다`)
+    // the Lite server's copy: in a Lite checkout named by PGL_LITE_DIR (this repository was the Lite repository's desktop/ folder)
+    const lite = process.env.PGL_LITE_DIR ? path.resolve(process.env.PGL_LITE_DIR) : path.join(__dirname, '..', '..')
+    const theirs = path.join(lite, 'server', 'lib', 'folders', f)
+    if (!fs.existsSync(theirs)) { t.diagnostic(`${f}: no Lite server copy to compare (set PGL_LITE_DIR to a Lite checkout)`); continue }
+    assert.deepEqual(mine, JSON.parse(fs.readFileSync(theirs, 'utf8')), `src/runner/${f} 는 Lite 의 server/lib/folders/${f} 의 사본이어야 한다`)
   }
   // every shape compiles, every place has a platform the file names
   const rules = S.compileRules()

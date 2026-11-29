@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration — slug "installer" (.github/workflows/build.yml, step "Sign the installer").
+  Paste this into the SignPath project (Artifact configurations › Add › Custom XML) with the slug installer.
+
+  What arrives: the GitHub Actions artifact "Process-GPT-Lite-win-x64-unsigned" — a ZIP (actions/upload-artifact) holding the NSIS
+  installer Process-GPT-Lite-<version>-win-x64-setup.exe, built from the app folder whose executable was signed just before (app-exe.xml).
+  SignPath does not open NSIS installers, so the executable inside is signed in that earlier request; this one signs the installer itself.
+
+  Metadata: electron-builder's NSIS script sets ProductName from productName and ProductVersion to package.json's version (0.2.8).
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="Process-GPT-Lite-${version}-win-x64-setup.exe" product-name="Process GPT Lite" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

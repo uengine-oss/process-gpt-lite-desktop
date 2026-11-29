@@ -1,0 +1,32 @@
+Process GPT Lite Desktop
+Copyright 2026 UENGINE Inc.
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+It was first developed in the desktop/ folder of
+https://github.com/uengine-oss/process-gpt-lite and moved to this repository
+with its history. Only the desktop app is licensed here: the Process GPT Lite
+server and web app are a separate project under their own license, and no part
+of them is included in this repository or in the packages built from it.
+
+"Process GPT" and "uEngine" are names of UENGINE Inc. The Apache License does
+not grant permission to use them except as required to describe the origin of
+the work (Apache License 2.0, section 6).
+
+The packages built from this repository include the following open source
+components, each under its own license (each module's LICENSE file ships
+with it inside the package — resources/app.asar or app.asar.unpacked — and
+the Windows package also carries Electron's LICENSE.electron.txt and
+LICENSES.chromium.html next to the executable):
+
+  Electron            MIT                https://github.com/electron/electron
+    (Chromium, Node.js, V8, FFmpeg and their dependencies — see
+     LICENSES.chromium.html in the package)
+  node-pty            MIT                https://github.com/microsoft/node-pty
+    (prebuilt binaries; on Windows also winpty — MIT — and Microsoft's
+     ConPTY conpty.dll / OpenConsole.exe — MIT, signed by Microsoft)
+  node-addon-api      MIT                https://github.com/nodejs/node-addon-api
+  js-yaml             MIT                https://github.com/nodeca/js-yaml
+  argparse            Python-2.0         https://github.com/nodeca/argparse
+
+Build tools that are not shipped (electron-builder, @electron/fuses and their
+dependencies) are listed in package-lock.json.

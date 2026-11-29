@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration — slug "app-exe" (.github/workflows/build.yml, step "Sign the app's executable").
+  Paste this into the SignPath project (Artifact configurations › Add › Custom XML) with the slug app-exe.
+
+  What arrives: the GitHub Actions artifact "Process-GPT-Lite-win-x64-app-exe-unsigned" — a ZIP (actions/upload-artifact) holding one
+  file, the app's executable from release/win-unpacked (electron-builder, dir target). Only this file is signed: Electron's DLLs and
+  node-pty's / ConPTY's binaries in the same folder are upstream and are not part of the artifact.
+
+  Metadata (SignPath Foundation: product name = the project's name, product version = the release's version):
+    · product-name — electron-builder sets ProductName from productName in package.json / electron-builder.yml
+    · product-version — electron-builder writes the executable's ProductVersion in Windows' four-part form (0.2.8 → 0.2.8.0), hence
+      "${version}.0". The workflow passes version = package.json's version. Check it on the first test-signing request: if SignPath
+      reports a different value, adjust this attribute, not the build.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="Process GPT Lite.exe" product-name="Process GPT Lite" product-version="${version}.0">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>
