@@ -12,28 +12,23 @@
 //   · Only when the window is signed in (a sign-in cookie — SIGNED_IN — is there) and the task browser is not: a Google sign-in the person
 //     made in the task browser themselves (maybe another account, on purpose) is never overwritten, nor added to. Not while a window of
 //     the task browser is shown on this PC either (host.js — the person may be signing in there right now).
-//   · Only to the person it is theirs, by a positive binding (owners[fingerprint] = person — the window's cookies are this PC's, not the
-//     Lite person's: on a PC several people use, the Google sign-in someone made in the window stays in it after they leave the app, and
-//     a Lite session can end without a sign-out). A sign-in is someone's when
-//       (a) the window completed it into the Lite sign-in — accounts.google.com, then the sign-in's /auth/v1/callback (signInWatch) — and
-//           a person paired this PC right after it (main.js pgl:runner:pair → bindSignedIn): that person; or
-//       (b) Google's own account list for the window (ListAccounts, read with the window's cookies — never the task browser's) holds
-//           exactly one account, and its email is the Lite person's (the server's welcome names it) — that person.
-//     Neither (a sign-in already there when the app was updated, a changed sign-in nobody completed here, an email that cannot be read
-//     or does not match, several accounts): nothing is carried. A binding is never moved to another person. Several accounts in the
-//     window's list (when it can be read) are never carried, whatever bound them. The email is never kept — the record holds the
-//     person's id and a hash of the sign-in.
+//   · Only the person's own account, checked on every copy: the window's cookies are this PC's, not the Lite person's (on a PC several
+//     people use, the Google sign-in someone made in the window stays in it after they leave the app, and a Lite session can end without a
+//     sign-out). Google's own account list for the window (ListAccounts, read with the window's cookies — never the task browser's — at
+//     most 3 s, once a begin) must hold exactly one account, and its email must be the Lite person's (the server's welcome names it,
+//     protocol.js). Anything else — the list cannot be read, several accounts, another email, no email from the server — copies nothing.
+//     The email is only compared: it is not kept, and the page does not get it (runner/index.js status).
 //   · As they are: value, path, host-only or domain, secure, httpOnly, sameSite; a cookie with an expiry keeps it, a session cookie stays a
 //     session cookie (gone when the app quits, as in the window); an expired one is not copied. All of the window's sign-in cookies must
 //     be in the task browser afterwards — otherwise what was set is taken out again (what it replaced put back) and nothing is carried.
-//   · Each sign-in once into each person's browser (record: <userData>/browser-google.json, written whole — a temporary file renamed —
-//     read again just before; one that cannot be read carries and binds nothing): a person who signed out of Google in the task browser,
-//     or whose copy Google ended, is not signed in again with the same sign-in — a new sign-in of the window is carried again.
+//   · Each sign-in once into each person's browser (record: <userData>/browser-google.json — carried[person] = a hash of the sign-in's
+//     cookies, never the cookies; written whole — a temporary file renamed — read again just before; one that cannot be read carries
+//     nothing): a person who signed out of Google in the task browser, or whose copy Google ended, is not signed in again with the same
+//     sign-in — a new sign-in of the window is carried again.
 //   · One Google session in two places: the copy is the window's session, not a new sign-in — signing out of Google in the task browser
 //     may end the window's Google sign-in too (and the other way round). Nothing here ever writes into the window's session.
 //   · Signing out of the app does not touch the copy: the task browser keeps the Google sign-in, for later tasks on this PC too (with
 //     「모두」 also the ones nobody watches), until the person signs out of Google in it (「이 PC에서 보기」 · the Google account menu).
-//   · The account is not shown to the person here (the email is read only to compare it).
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
@@ -43,10 +38,9 @@ const crypto = require('node:crypto')
 const SIGNED_IN = new Set(['SID', '__Secure-1PSID', '__Secure-3PSID', 'LSID', '__Host-1PLSID', '__Host-3PLSID'])
 // Google's list of the accounts a browser's cookies are signed in to — what Chromium itself reads (google_apis/gaia ListAccounts)
 const LIST_ACCOUNTS = 'https://accounts.google.com/ListAccounts?gpsia=1&source=ChromiumBrowser&json=standard'
-const MAX_OWNERS = 20, MAX_CARRIED = 50
-// a Google sign-in counts as completed into the Lite sign-in when its callback comes within PASS_MS of accounts.google.com, and binds to a
-// pairing within BIND_MS of that callback
-const PASS_MS = 15 * 60_000, BIND_MS = 3 * 60_000
+// (begin waits for it: well inside the server's 15 s for a begin — server lib/browserRemote.js)
+const LIST_MS = 3000
+const MAX_CARRIED = 50
 const hostOf = (domain) => String(domain || '').toLowerCase().replace(/^\.+/, '').replace(/\.+$/, '')
 const googleDomain = (domain) => { const h = hostOf(domain); return h === 'google.com' || h.endsWith('.google.com') }
 const live = (c, now) => !(c.expirationDate && c.expirationDate * 1000 <= now)
@@ -79,73 +73,35 @@ function toSet(c) {
   }
 }
 
-// ---- the record: { owners: { [fingerprint]: person }, carried: { [person]: fingerprint } } ----
+// ---- the record: { carried: { [person]: fingerprint } } ----
 const recordFile = (dir) => (dir ? path.join(dir, 'browser-google.json') : '')
 const plain = (o) => !!o && typeof o === 'object' && !Array.isArray(o)
-// → the record; an empty one when there is none yet; null when it is there and cannot be read (nothing is carried or bound then)
+// → the record; an empty one when there is none yet; null when it is there and cannot be read (nothing is carried then)
 function readRecord(file) {
   let text
-  try { text = fs.readFileSync(file, 'utf8') } catch (e) { return e?.code === 'ENOENT' ? { owners: {}, carried: {} } : null }
+  try { text = fs.readFileSync(file, 'utf8') } catch (e) { return e?.code === 'ENOENT' ? { carried: {} } : null }
   try {
     const r = JSON.parse(text)
-    if (!plain(r) || (r.owners !== undefined && !plain(r.owners)) || (r.carried !== undefined && !plain(r.carried))) return null
-    return { owners: { ...(r.owners || {}) }, carried: { ...(r.carried || {}) } }
+    if (!plain(r) || (r.carried !== undefined && !plain(r.carried))) return null
+    return { carried: { ...(r.carried || {}) } }
   } catch { return null }
 }
 const keepLast = (o, n) => Object.fromEntries(Object.entries(o).slice(-n))
-// read again, changed by change(rec) (false: leave it), written whole — a temporary file (0600) renamed over it → true when written
+// read again, changed by change(rec), written whole — a temporary file (0600) renamed over it → true when written
 function updateRecord(file, change) {
   const rec = readRecord(file)
-  if (!rec || change(rec) === false) return false
+  if (!rec) return false
+  change(rec)
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ owners: keepLast(rec.owners, MAX_OWNERS), carried: keepLast(rec.carried, MAX_CARRIED) }), { mode: 0o600 })
+    fs.writeFileSync(tmp, JSON.stringify({ carried: keepLast(rec.carried, MAX_CARRIED) }), { mode: 0o600 })
     fs.renameSync(tmp, file)
   } catch (e) { try { fs.rmSync(tmp, { force: true }) } catch { /* gone */ } throw e }
   return true
 }
 
-// ---- (a) a Google sign-in the window completed into the Lite sign-in (main.js: every navigation of the app's main window) ----
-// saw(url, {authOrigins}): accounts.google.com, then — within PASS_MS — the sign-in's /auth/v1/callback (no error) on one of the
-// server's sign-in origins: completed. take(): it was completed a moment ago (BIND_MS) — once. reset(): the person signed out.
-function signInWatch({ now = () => Date.now() } = {}) {
-  let passAt = 0, doneAt = 0
-  return {
-    saw(url, { authOrigins = [] } = {}) {
-      let u
-      try { u = new URL(String(url)) } catch { return null }
-      if (u.protocol === 'https:' && hostOf(u.hostname) === 'accounts.google.com') { passAt = now(); return 'google' }
-      const origins = (Array.isArray(authOrigins) ? authOrigins : []).map((o) => { try { return new URL(o).origin } catch { return '' } }).filter(Boolean)
-      if (passAt && now() - passAt <= PASS_MS && origins.includes(u.origin) && /\/auth\/v1\/callback\/?$/.test(u.pathname) && !u.searchParams.has('error')) {
-        passAt = 0
-        doneAt = now()
-        return 'done'
-      }
-      return null
-    },
-    take() { const ok = !!doneAt && now() - doneAt <= BIND_MS; doneAt = 0; return ok },
-    reset() { passAt = 0; doneAt = 0 },
-  }
-}
-// the window's Google sign-in now is person's (the one who paired right after completing it) — never taken from someone it is bound to
-// → 'bound' · 'none' (no sign-in) · 'taken' (someone else's) · 'record' (the record cannot be read or written)
-async function bindSignedIn({ from, person, file, now = Date.now() } = {}) {
-  if (!file || !person) return 'record'
-  const theirs = await googleCookies(from)
-  if (!signedIn(theirs, now)) return 'none'
-  const fp = fingerprint(theirs, now)
-  let out = 'bound'
-  try {
-    if (!updateRecord(file, (rec) => {
-      if (rec.owners[fp] && rec.owners[fp] !== String(person)) { out = 'taken'; return false }
-      rec.owners[fp] = String(person)
-    }) && out === 'bound') out = 'record'
-  } catch { out = 'record' }
-  return out
-}
-
-// ---- (b) Google's own account list for the window ----
+// ---- Google's own account list for the window ----
 // ListAccounts' answer → [{email}] (one an account), or null when it is not what is expected (then nothing is read from it)
 function parseListAccounts(text) {
   let s = String(text || '').trim()
@@ -160,8 +116,8 @@ function parseListAccounts(text) {
   }
   return out
 }
-// with the window's own cookies (its session's fetch — never the task browser's), at most 5 s → [{email}] or null
-async function listAccounts(from, { ms = 5000 } = {}) {
+// with the window's own cookies (its session's fetch — never the task browser's), at most LIST_MS → [{email}] or null
+async function listAccounts(from, { ms = LIST_MS } = {}) {
   if (typeof from?.fetch !== 'function') return null
   try {
     const r = await from.fetch(LIST_ACCOUNTS, { method: 'GET', credentials: 'include', cache: 'no-store', signal: AbortSignal.timeout(ms) })
@@ -182,10 +138,10 @@ async function undo(to, set, before) {
 }
 // from: the window's session · to: the person's task browser session · person: the Lite person (its id) · email: the Lite person's email
 // (the server's welcome — '' when it does not say) · file: the record (none — nothing is carried) · may(host): the task browser may go
-// there (host.js — never the Lite app or its sign-in) · cache: a Map for Google's account list, by sign-in (a few minutes)
-// → { carried: n, by: 'sign-in' | 'email' } or { skipped: 'none' | 'own' | 'record' | 'someone-else' | 'before' | 'several' | 'unbound' |
-//   'failed' | 'no-record' }
-async function carry({ from, to, person, email = '', file, may = () => true, log = () => {}, now = Date.now(), cache = null } = {}) {
+// there (host.js — never the Lite app or its sign-in)
+// → { carried: n } or { skipped: 'none' | 'own' | 'record' | 'before' | 'no-email' | 'unread' | 'several' | 'other' | 'failed' |
+//   'no-record' }
+async function carry({ from, to, person, email = '', file, may = () => true, log = () => {}, now = Date.now(), ms = LIST_MS } = {}) {
   if (!file || !person) return { skipped: 'no-record' }
   if (!from || !to || from === to) return { skipped: 'none' }
   const who = String(person)
@@ -196,20 +152,14 @@ async function carry({ from, to, person, email = '', file, may = () => true, log
   const rec = readRecord(file)
   if (!rec) return { skipped: 'record' }
   const fp = fingerprint(theirs, now)
-  const owner = rec.owners[fp]
-  if (owner && owner !== who) return { skipped: 'someone-else' }
   if (rec.carried[who] === fp) return { skipped: 'before' }
-  let accounts = null
-  const had = cache?.get(fp)
-  if (had && had.until > Date.now()) accounts = had.accounts
-  else {
-    accounts = await listAccounts(from)
-    cache?.set(fp, { accounts, until: Date.now() + 5 * 60_000 })
-  }
-  if (accounts && accounts.length > 1) return { skipped: 'several' }
-  // (no binding yet: only by the email — one account, the Lite person's)
-  const byEmail = !owner
-  if (byEmail && !(email && accounts?.length === 1 && accounts[0].email.toLowerCase() === String(email).trim().toLowerCase())) return { skipped: 'unbound' }
+  // (the person's own account, and only it — every time)
+  const mine = String(email || '').trim().toLowerCase()
+  if (!mine) return { skipped: 'no-email' }
+  const accounts = await listAccounts(from, { ms })
+  if (!accounts || !accounts.length) return { skipped: 'unread' }
+  if (accounts.length > 1) return { skipped: 'several' }
+  if (accounts[0].email.toLowerCase() !== mine) return { skipped: 'other' }
   const before = await googleCookies(to)
   const set = []
   for (const c of theirs) {
@@ -222,18 +172,11 @@ async function carry({ from, to, person, email = '', file, may = () => true, log
   const after = await googleCookies(to)
   const whole = theirs.filter((c) => isSignIn(c, now)).every((c) => after.some((a) => sameCookie(a, c) && a.value === c.value))
   if (!whole) { await undo(to, set, before); return { skipped: 'failed' } }
-  let out = null
-  try {
-    if (!updateRecord(file, (r) => {
-      if (r.owners[fp] && r.owners[fp] !== who) { out = 'someone-else'; return false }
-      if (byEmail) r.owners[fp] = who
-      delete r.carried[who]
-      r.carried[who] = fp
-    })) out ||= 'record'
-  } catch { out = 'record' }
-  if (out) { await undo(to, set, before); return { skipped: out } }
+  let written = false
+  try { written = updateRecord(file, (r) => { delete r.carried[who]; r.carried[who] = fp }) } catch { written = false }
+  if (!written) { await undo(to, set, before); return { skipped: 'record' } }
   try { await to.cookies.flushStore?.() } catch { /* written later by itself */ }
-  return { carried: set.length, by: byEmail ? 'email' : 'sign-in' }
+  return { carried: set.length }
 }
 
-module.exports = { carry, bindSignedIn, signInWatch, listAccounts, parseListAccounts, readRecord, recordFile, googleDomain, signedIn, fingerprint, toSet, SIGNED_IN, LIST_ACCOUNTS, PASS_MS, BIND_MS }
+module.exports = { carry, listAccounts, parseListAccounts, readRecord, recordFile, googleDomain, signedIn, fingerprint, toSet, SIGNED_IN, LIST_ACCOUNTS, LIST_MS }

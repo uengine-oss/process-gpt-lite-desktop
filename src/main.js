@@ -28,9 +28,6 @@ const { createLocalRunner } = require('./runner')
 const { uploadQuestion } = require('./runner/sync')
 const CLIS = require('./runner/clis')
 const { createBrowserHost } = require('./browser/host')
-const googleSignIn = require('./browser/googleSignIn')
-// the app window's Google sign-ins as it completes them into the Lite sign-in (browser/googleSignIn.js — who they belong to)
-const googleWatch = googleSignIn.signInWatch()
 const { createTrayBadge } = require('./tray')
 
 const MAC = process.platform === 'darwin'
@@ -234,9 +231,6 @@ function guard(wc) {
     // (frames inside the page — the office editor, an embedded video — go where they go)
     if (e?.isMainFrame === false || isMainFrame === false) return
     const target = e?.url || url
-    // (a Google sign-in this window completes into the Lite sign-in — accounts.google.com, then its /auth/v1/callback: the person who
-    // pairs right after it owns it — browser/googleSignIn.js)
-    if (wc === win?.webContents) googleWatch.saw(target, ctx())
     const k = policy.kind(target, ctx())
     // the app's own local pages (setup, offline) are loaded by this process, never by a page
     if (k === 'app' || k === 'auth') return
@@ -566,24 +560,16 @@ ipcMain.handle('pgl:runner:status', async (e) => {
   return runnerStatus()
 })
 ipcMain.handle('pgl:runner:may-pair', (e, userId) => (fromServerPage(e) ? !settings.optedOut(serverUrl(), String(userId || '')) : false))
-ipcMain.handle('pgl:runner:pair', async (e, v) => {
+ipcMain.handle('pgl:runner:pair', (e, v) => {
   if (!fromServerPage(e)) return { ok: false, reason: 'denied' }
   const token = String(v?.token || '')
   if (!TOKEN.test(token) || !ID.test(String(v?.deviceId || '')) || !ID.test(String(v?.userId || ''))) return { ok: false, reason: 'invalid' }
   settings.setPairing(serverUrl(), { token, deviceId: String(v.deviceId), userId: String(v.userId), userName: String(v?.userName || '').slice(0, 80) })
-  // (this window completed a Google sign-in into the Lite sign-in a moment ago: it is this person's — the only way, besides the email
-  // check, that the agent browser of a person gets it; a pairing without it binds nothing — browser/googleSignIn.js)
-  if (googleWatch.take()) {
-    await googleSignIn.bindSignedIn({ from: session.defaultSession, person: String(v.userId), file: googleSignIn.recordFile(app.getPath('userData')) })
-      .then((r) => runnerLog(`[browser] google sign-in: ${r}`), (err) => runnerLog(`[browser] google sign-in: ${err.message}`))
-  }
   startRunner()
   return { ok: true }
 })
 ipcMain.handle('pgl:runner:forget', (e, v) => {
   if (!fromServerPage(e)) return { ok: false }
-  // (a Google sign-in completed before this sign-out binds to nobody who pairs after it)
-  googleWatch.reset()
   stopRunner()
   settings.forgetPairing(serverUrl(), { optOut: !!v?.optOut })
   sendRunnerState()

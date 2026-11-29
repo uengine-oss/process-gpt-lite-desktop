@@ -4,8 +4,8 @@
 // (cdp.js) — no debugging port, no extra browser to install, and nothing that marks it as automated. Its session is the person's own
 // partition (persist:pgl-browser-<person>): sign-ins made here stay on this PC and are there for the next task, apart from the app's
 // own window (it shows the Lite web app, in the default session). One thing crosses (0.2.10): the window's Google sign-in, copied in at
-// the start of a task the person is there for when this partition has none of its own and the sign-in is that person's — Google's
-// cookies only, never the Lite app's or its sign-in's (googleSignIn.js).
+// the start of a task the person is there for when this partition has none of its own and Google says the window is signed in to that
+// person's account only — Google's cookies only, never the Lite app's or its sign-in's (googleSignIn.js).
 //   · 「이 PC에서 보기」: the tab's window shows on this PC (show); the person can work it directly — that is takeover on the PC. Closing it
 //     hides it again.
 //   · The live view: the tab's screencast, at most one frame per live.minMs, to the server (browser-frame) → every viewer's card.
@@ -117,7 +117,7 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
   const state = { user: null, partition: null, tabs: [], active: null, live: { minMs: 333, width: 1024, height: 640 }, snap: { maxEls: 120, maxText: 3000, budgetMs: 1500 },
     step: { navMs: 20000, settleMs: 1500, snapMs: 6000, shotMs: 6000, pickerMs: 8000 }, frameOf: new Map(), shown: false, seq: 0, quitting: false, files: new Set(),
     busy: false, noPrivate: false, popups: 0, coming: 0, dialogs: [], refused: [], toldAt: 0, ensuring: null, replacing: null, names: new Map(), here: new Map(),
-    ends: new Map(), marked: new Map(), email: '', googleAccounts: new Map() }
+    ends: new Map(), marked: new Map(), email: '' }
   // (this PC's names: its own, and the names resolved to it a moment ago — here)
   const hereNames = () => { const now = Date.now(), out = []; for (const [h, x] of state.here) if (x.here && x.until > now) out.push(h); return out }
   const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : [])
@@ -271,7 +271,7 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
     done[state.partition] = [...had].slice(-50)
     try { fs.writeFileSync(file, JSON.stringify(done), { mode: 0o600 }) } catch (e) { log('[browser] clearing', e.message) }
   }
-  // The app window's Google sign-in into this person's session, when it has none and it is theirs (googleSignIn.js carry: the rules) →
+  // The app window's Google sign-in into this person's session, when it has none and it is their account only (googleSignIn.js carry) →
   // 'carried' or null. Only begin calls it, for a task the person is there for; not while a window of this browser is shown on this PC (the
   // person may be signing in there — they sign in themselves). The window's session is the default one (main.js — the Lite web app);
   // cookies only for hosts this browser may go to (mayGo); the person's email is the server's welcome's (protocol.js — '' when it says none)
@@ -282,9 +282,9 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
     const from = electronSession.defaultSession
     const to = electronSession.fromPartition(state.partition)
     if (!dir || !from || !to) return null
-    const r = await googleSignIn.carry({ from, to, person: state.user, email: state.email, file: googleSignIn.recordFile(dir), may: (h) => mayGo(`https://${h}/`), log,
-      cache: state.googleAccounts }).catch((e) => ({ skipped: `error: ${String(e?.message || e).slice(0, 80)}` }))
-    if (r.carried) log(`[browser] the app window's Google sign-in carried into this browser (${r.carried} cookies, ${r.by})`)
+    const r = await googleSignIn.carry({ from, to, person: state.user, email: state.email, file: googleSignIn.recordFile(dir), may: (h) => mayGo(`https://${h}/`), log })
+      .catch((e) => ({ skipped: `error: ${String(e?.message || e).slice(0, 80)}` }))
+    if (r.carried) log(`[browser] the app window's Google sign-in carried into this browser (${r.carried} cookies)`)
     else if (r.skipped !== 'none' && r.skipped !== 'own') log(`[browser] the app window's Google sign-in not carried: ${r.skipped}`)
     return r.carried ? 'carried' : null
   }
@@ -733,8 +733,8 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
       state.popups = 0
       state.dialogs = []
       state.refused = []
-      // (0.2.10: a task the person is there for — the app window's Google sign-in, when this browser has none and it is theirs; before
-      // the task's first page. Never for a task nobody watches — googleSignIn.js)
+      // (0.2.10: a task the person is there for — the app window's Google sign-in, when this browser has none and it is the person's own
+      // account only; before the task's first page. Never for a task nobody watches — googleSignIn.js)
       if (!state.noPrivate) await carryGoogle()
       await ensureTab()
       if (state.active && !state.active.cast) await startLive(state.active).catch(() => {})
