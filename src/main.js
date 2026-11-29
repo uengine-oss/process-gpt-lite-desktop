@@ -81,12 +81,14 @@ if (HOOK_AT > 0) {
 async function start() {
   settings.init(app.getPath('userData'), safeStorage)
   // (tests only — an app that is not packaged: as on a computer whose keychain cannot be used — the page keeps its sign-in itself)
-  if (!app.isPackaged && process.env.PGL_DESKTOP_NO_SEAL === '1') settings.setNoSeal(true)
+  const noSeal = !app.isPackaged && process.env.PGL_DESKTOP_NO_SEAL === '1'
+  if (noSeal) settings.setNoSeal(true)
   // The keychain, once a start and only through safeStorage's asynchronous API, whose key the disk's cookies share (one read — macOS asks
   // about 「Process GPT Lite Safe Storage」 at most for that one): everything sealed in the settings (the web app's sign-in, the gate's
   // password, the device token) is opened into memory before the window, which reads its sign-in synchronously as it starts
   // (pgl:session:get). Main's thread is not held while the keychain answers (the synchronous API held it)
-  await settings.openSealed().catch(() => false)
+  // (not in the tests' no-seal mode: a keychain prompt there would hold back the window of a desktop e2e run)
+  if (!noSeal) await settings.openSealed().catch(() => false)
   booted = true
   if (!settings.get().lang) settings.set({ lang: /^ko\b/i.test(app.getLocale()) ? 'ko' : 'en' })
   app.setAboutPanelOptions({ applicationName: 'Process GPT Lite', applicationVersion: app.getVersion(), copyright: '© uEngine' })
