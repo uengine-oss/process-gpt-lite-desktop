@@ -42,6 +42,8 @@ function createLocalRunner({ server, token, dataDir, device = {}, prefs, ask, lo
       browser: !!browser, browserGuard: !!browser, folders: !!folderStore, seats: !!seatStore,
       // (a folder's own run settings — hooks · permissions · MCP servers — left off for a person who may not edit it: runSettings.js)
       leaveOffSettings: true,
+      // (0.2.12: a step's template folders, read only in the run's .pgl-templates/ — templates.js)
+      templates: true,
       // (0.2.8: a chat run's CLI gets the Process GPT tools — 「스킬을 등록할까요?」 · 「폴더를 올릴까요?」; liteFolders: it can upload the
       // folder a card names — the champion folders' engine is on)
       liteTools: !!desk, liteFolders: !!(desk && folderStore) },
@@ -92,7 +94,10 @@ function createLocalRunner({ server, token, dataDir, device = {}, prefs, ask, lo
       // (the welcome's email stays in main — the browser compares it with the app window's Google account, browser/googleSignIn.js; the page,
       // which may be someone else's sign-in while this PC is paired to this person, does not get it)
       user: state.user ? (({ email, ...u }) => u)(state.user) : null, device: state.device, prefs: prefs(),
-      clis: Object.fromEntries(Object.entries(caps).map(([k, c]) => [k, { label: C.CLIS[k].label, installed: c.installed, version: c.version, loggedIn: c.loggedIn, runnable: c.runnable }])),
+      // (autoMode: whether this CLI offers its auto mode — the 「권한 확인」 setting's 「자동」 runs as 「편집만 허락」 where it does not;
+      // null: its help could not be read)
+      clis: Object.fromEntries(Object.entries(caps).map(([k, c]) => [k, { label: C.CLIS[k].label, installed: c.installed, version: c.version, loggedIn: c.loggedIn, runnable: c.runnable,
+        autoMode: k === 'claude-code' ? (Array.isArray(c.permissionModes) ? c.permissionModes.includes('auto') : null) : k === 'codex' ? (typeof c.approveForMe === 'boolean' ? c.approveForMe : null) : null }])),
       running: runner.status(), terminal: runner.interactive(),
     }
   }

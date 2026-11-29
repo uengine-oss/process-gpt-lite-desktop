@@ -61,6 +61,11 @@ jobs:
         run: arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
       - name: Smoke — Apple Silicon
         run: node scripts/smoke-packaged.js "release/mac-arm64/Process GPT Lite.app" arm64
+      # The Apple Silicon smoke made the app's keychain item (「Process GPT Lite Safe Storage」, safeStorage) under that package's ad-hoc
+      # signature; the Intel package has another, so macOS would ask whether it may read the item — nobody answers on a runner, and the
+      # app (which opens what is sealed before its window, 0.2.11) would wait there. Each package starts from no item, as on a new Mac.
+      - name: Forget the keychain item the first smoke made
+        run: security delete-generic-password -s "Process GPT Lite Safe Storage" >/dev/null 2>&1 || true
       - name: Smoke — Intel
         run: node scripts/smoke-packaged.js "release/mac/Process GPT Lite.app" x64
       - name: Disk images are whole

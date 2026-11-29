@@ -119,11 +119,15 @@ function parseListAccounts(text) {
 // with the window's own cookies (its session's fetch — never the task browser's), at most LIST_MS → [{email}] or null
 async function listAccounts(from, { ms = LIST_MS } = {}) {
   if (typeof from?.fetch !== 'function') return null
+  // (a plain timer, not AbortSignal.timeout: that one does not hold the event loop — an answer that never comes then ends a test
+  // run on Node 22 instead of timing out; the window holds the loop in the app, a test does not)
+  const ac = new AbortController()
+  const timer = setTimeout(() => ac.abort(), ms)
   try {
-    const r = await from.fetch(LIST_ACCOUNTS, { method: 'GET', credentials: 'include', cache: 'no-store', signal: AbortSignal.timeout(ms) })
+    const r = await from.fetch(LIST_ACCOUNTS, { method: 'GET', credentials: 'include', cache: 'no-store', signal: ac.signal })
     if (!r?.ok) return null
     return parseListAccounts(await r.text())
-  } catch { return null }
+  } catch { return null } finally { clearTimeout(timer) }
 }
 
 // ---- the copy ----
