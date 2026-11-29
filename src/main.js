@@ -28,6 +28,7 @@ const { createLocalRunner } = require('./runner')
 const { uploadQuestion } = require('./runner/sync')
 const CLIS = require('./runner/clis')
 const { createBrowserHost } = require('./browser/host')
+const googleSignIn = require('./browser/googleSignIn')
 const { createTrayBadge } = require('./tray')
 
 const MAC = process.platform === 'darwin'
@@ -570,6 +571,10 @@ ipcMain.handle('pgl:runner:pair', (e, v) => {
 })
 ipcMain.handle('pgl:runner:forget', (e, v) => {
   if (!fromServerPage(e)) return { ok: false }
+  // (the person signs out — or disconnects this PC: the Google sign-in this window keeps after them is theirs, never carried into
+  // another person's agent browser — browser/googleSignIn.js noteOwner)
+  const who = (settings.get().runner || {})[serverUrl()]?.userId
+  if (who) googleSignIn.noteOwner({ from: session.defaultSession, person: who, file: googleSignIn.recordFile(app.getPath('userData')) }).catch((err) => runnerLog(`[browser] google sign-in owner: ${err.message}`))
   stopRunner()
   settings.forgetPairing(serverUrl(), { optOut: !!v?.optOut })
   sendRunnerState()

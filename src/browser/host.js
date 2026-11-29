@@ -3,7 +3,8 @@
 // 내 PC에서」). Electron's own Chromium, in windows hidden by default (one per tab), each driven through its webContents.debugger
 // (cdp.js) — no debugging port, no extra browser to install, and nothing that marks it as automated. Its session is the person's own
 // partition (persist:pgl-browser-<person>): sign-ins made here stay on this PC and are there for the next task, apart from the app's
-// own window (it shows the Lite web app, in the default session).
+// own window (it shows the Lite web app, in the default session). One thing crosses (0.2.10): the window's Google sign-in, copied in
+// when this partition has none of its own — Google's cookies only, never the Lite app's or its sign-in's (googleSignIn.js).
 //   · 「이 PC에서 보기」: the tab's window shows on this PC (show); the person can work it directly — that is takeover on the PC. Closing it
 //     hides it again.
 //   · The live view: the tab's screencast, at most one frame per live.minMs, to the server (browser-frame) → every viewer's card.
@@ -27,6 +28,7 @@ const fs = require('node:fs')
 const { randomUUID } = require('node:crypto')
 const { Cdp, withTimeout } = require('./cdp')
 const P = require('./pageScripts')
+const googleSignIn = require('./googleSignIn')
 const { agentMay, appNames, nameToCheck, hereAddress, underAppSite, couldBeLocal, onAppPort, bare } = require('../policy')
 
 const VIEW = { width: 1280, height: 800 }
@@ -267,6 +269,19 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
     }
     done[state.partition] = [...had].slice(-50)
     try { fs.writeFileSync(file, JSON.stringify(done), { mode: 0o600 }) } catch (e) { log('[browser] clearing', e.message) }
+  }
+  // The app window's Google sign-in into this person's session, when it has none (googleSignIn.js carry: the rules) → 'carried' or null.
+  // The window's session is the default one (main.js — the Lite web app); cookies only for hosts this browser may go to (mayGo).
+  async function carryGoogle(ses, user) {
+    let dir = ''
+    try { dir = electron.app?.getPath('userData') || '' } catch { /* no profile folder: nothing is carried */ }
+    const from = electronSession.defaultSession
+    if (!dir || !from || !ses) return null
+    const r = await googleSignIn.carry({ from, to: ses, person: user, file: googleSignIn.recordFile(dir), may: (h) => mayGo(`https://${h}/`), log })
+      .catch((e) => ({ skipped: `error: ${String(e?.message || e).slice(0, 80)}` }))
+    if (r.carried) log(`[browser] the app window's Google sign-in carried into this browser (${r.carried} cookies)`)
+    else if (r.skipped !== 'none' && r.skipped !== 'own') log(`[browser] the app window's Google sign-in not carried: ${r.skipped}`)
+    return r.carried ? 'carried' : null
   }
   const host = { emit: () => false }
   // While the server drives this browser, the app is not put to sleep: macOS naps an app whose windows are all hidden (its timers and
@@ -698,11 +713,14 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
       state.partition = partition
       prepare(electronSession.fromPartition(partition))
       await clearAppStorage(electronSession.fromPartition(partition)).catch((e) => log('[browser] clearing', e.message))
+      // (0.2.10: the app window's Google sign-in, when this browser has none of its own — before the first page, which then finds it.
+      // Only Google's cookies, never the Lite app's or its sign-in's; once per sign-in; one person's — googleSignIn.js)
+      const google = await carryGoogle(electronSession.fromPartition(partition), user)
       if (!liveTab()) {
         const t = await addTab(windowFor())
         await follow(t)
       } else await startLive(state.active).catch(() => {})
-      return { shown: state.shown }
+      return { shown: state.shown, ...(google ? { google } : {}) }
     },
     // a task takes this browser: frames and downloads go to the server from now; noPrivate — a task nobody watches: not this PC's network
     async begin({ noPrivate = false } = {}) {
