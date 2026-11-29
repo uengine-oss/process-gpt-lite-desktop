@@ -105,6 +105,9 @@ class BrowserService {
       // only the person this desktop is signed in as: their browser, their session partition
       const me = this.user()
       if (!me?.id || String(args.user || '') !== String(me.id)) throw Object.assign(new Error('this desktop is signed in as someone else'), { code: 'person' })
+      // (the person's email as the welcome gives it — host.js compares it with the app window's Google account, googleSignIn.js; never the
+      // open's own arguments)
+      args = { ...args, email: typeof me.email === 'string' ? me.email : '' }
     } else if (!this.driver.opened?.()) {
       throw Object.assign(new Error('the browser is not open on this PC'), { code: 'closed' })
     }
