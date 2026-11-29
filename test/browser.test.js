@@ -450,3 +450,152 @@ test('앱 서버의 포트(80 · 443 이 아님)로 가는 요청에는 이름�
     assert.deepEqual(out, {})
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
+
+// ---- desktop 0.2.9: a control that opens the file picker (NotebookLM's 「파일 업로드」 — no file field in the page; a press makes a hidden
+// one and presses it). The server's own browser does the same (server lib/browserServer.js click · attach, PR #145). ----
+const vm = require('node:vm')
+const { EventEmitter } = require('node:events')
+
+// The host with one tab of its own and no Electron: the tab's CDP is a stand-in, and the page scripts host.js sends run on a small stand-in
+// page (its file fields, its window). A press runs what control i does; a file picker the page opens is heard only on a session that
+// intercepts it — anywhere else it would be the system's own box on this PC (boxes).
+function pickerHost(dir, controls) {
+  const page = { fields: [{ id: 'old' }], window: {}, location: { href: 'https://notebook.test/n/1' }, boxes: 0, chosen: [], intercept: new Map(), at: null, made: 0 }
+  const doc = { querySelectorAll: (sel) => (sel === 'input[type=file]' ? [...page.fields] : []) }
+  const run = (fn, args) => vm.runInNewContext(`(${fn})(...args)`, { document: doc, window: page.window, location: page.location, args })
+  const cdp = new EventEmitter()
+  page.field = () => { const f = { id: `new${++page.made}` }; page.fields.push(f); return f }
+  page.picker = (f, session = '') => {
+    if (page.intercept.get(session)) cdp.emit('event', 'Page.fileChooserOpened', { backendNodeId: 40 + page.fields.indexOf(f), frameId: 'F0', mode: 'selectSingle' }, session)
+    else page.boxes++
+  }
+  Object.assign(cdp, {
+    main: 'F0', sessions: new Set(['', 'S1']), contexts: new Map([['F0', { id: 1, session: '' }]]), frames: new Map(), sent: [],
+    async send(method, params = {}, session = '') {
+      cdp.sent.push([method, params, session])
+      if (method === 'Page.setInterceptFileChooserDialog') page.intercept.set(session, params.enabled)
+      if (method === 'DOM.setFileInputFiles') page.chosen.push({ ...params, session })
+      if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') controls[page.at]?.press?.(page)
+      return {}
+    },
+    async call(_fid, fn, args = [], { byValue = true } = {}) {
+      if (fn === P.ELEMENT_JS) {
+        page.at = args[0]
+        const c = controls[args[0]]
+        return c ? { x: 10, y: 10, width: 120, height: 30, hit: true, tag: c.tag || 'BUTTON', type: c.type || 'button', editable: false } : null
+      }
+      if (fn === P.IS_FILE_JS) return controls[args[0]]?.type === 'file'
+      if (fn === P.ELEMENT_AT_JS) return { objectId: `element:${args[0]}`, session: '' }
+      const v = run(fn, args)
+      return byValue ? v : { objectId: v ? `field:${v.id}` : undefined, session: '' }
+    },
+    offsetOf: async () => ({ x: 0, y: 0, width: Infinity, height: Infinity }),
+    waitStage: async () => true,
+  })
+  const host = createBrowserHost({ electron: { BrowserWindow: class {}, session: { fromPartition: () => ({}) } }, tmp: dir })
+  const tab = { id: 1, opener: null, cdp, win: { isDestroyed: () => false, getContentSize: () => [1280, 800], destroy() {} },
+    wc: { getURL: () => 'https://notebooklm.example/notebook/1', getTitle: () => 'NotebookLM' } }
+  Object.assign(host.state, { partition: 'persist:pgl-browser-u-1', user: 'u-1', busy: true, tabs: [tab], active: tab })
+  host.state.step.pickerMs = 80 // (8 s in the app: how long attach waits for a picker before it looks for the field the press made)
+  // the picker is intercepted on every session only while the operation runs, and nothing listens for it after
+  const off = () => [...page.intercept.values()].every((on) => on === false) && cdp.listenerCount('event') === 0
+  return { host, page, cdp, off }
+}
+const CONTROLS = {
+  0: { tag: 'INPUT', type: 'file' }, // a file field already in the page
+  1: { press: (p) => p.picker(p.field()) }, // 「파일 업로드」: a hidden field, pressed — the picker opens
+  2: { press: (p) => { p.field() } }, // a field made, no picker (its press came too late for one)
+  3: { press: () => {} }, // 「생성」: neither
+  4: { press: (p) => { p.field(); p.field() } }, // two fields
+  5: { press: (p) => { p.window = {}; p.fields = [{ id: 'other-page' }] } }, // the press went to another page with one file field
+  6: { press: (p) => { p.location.href = 'https://notebook.test/profile'; p.field() } }, // a single-page site's route: another view, one new field there
+}
+
+test('파일 고르는 창을 여는 단추를 누르면 창은 이 PC 에 뜨지 않고 아무것도 고르지 않은 채 { picker: true } — 서버가 attach 로 넣으라고 알린다', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pgl-picker-'))
+  try {
+    const { host, page, cdp, off } = pickerHost(dir, CONTROLS)
+    assert.deepEqual(await host.click({ i: 1 }), { picker: true })
+    assert.equal(page.boxes, 0, '이 PC 에 시스템 파일 창이 뜨지 않았다')
+    assert.deepEqual(page.chosen, [], '아무 파일도 고르지 않았다')
+    assert.ok(!cdp.sent.some(([m]) => /handleFileChooser|setFileInputFiles/.test(m)), '창에 답하지 않는다')
+    // interception: on each of the tab's sessions before the press, off after it (finally)
+    const at = (m, pred) => cdp.sent.findIndex(([x, p, s]) => x === m && pred(p, s))
+    const press = at('Input.dispatchMouseEvent', (p) => p.type === 'mousePressed')
+    for (const s of ['', 'S1']) {
+      assert.ok(at('Page.setInterceptFileChooserDialog', (p, x) => p.enabled && x === s) < press, `세션 '${s}': 누르기 전에 켠다`)
+      assert.ok(at('Page.setInterceptFileChooserDialog', (p, x) => !p.enabled && x === s) > press, `세션 '${s}': 누른 뒤 끈다`)
+    }
+    assert.ok(off())
+    // a plain control: no picker
+    assert.deepEqual(await host.click({ i: 3 }), { picker: false })
+    assert.ok(off())
+    // a press that fails: interception goes off all the same
+    await assert.rejects(host.click({ i: 9 }), /no longer on the page/)
+    assert.ok(off())
+    assert.equal(page.boxes, 0)
+    // through the link: the answer is the object as it is (server lib/browserRemote.js click → lib/browser.js pressed?.picker)
+    const out = []
+    const svc = new BrowserService({ driver: host, send: (m) => { out.push(m); return true }, user: () => ({ id: 'u-1' }) })
+    await svc.handle({ type: 'browser', id: 'c1', op: 'click', args: { i: 1 } })
+    await svc.handle({ type: 'browser', id: 'c3', op: 'click', args: { i: 3 } })
+    assert.deepEqual([replyOf(out, 'c1').ok, replyOf(out, 'c1').value], [true, { picker: true }])
+    assert.deepEqual([replyOf(out, 'c3').ok, replyOf(out, 'c3').value], [true, { picker: false }])
+    await host.close()
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('attach: 단추가 연 창에 넣고, 창이 열리지 않으면 그 누름이 만든 파일 칸 하나에만 — 전부터 있던 칸 · 칸 둘 · 다른 페이지에는 넣지 않는다', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pgl-picker-'))
+  try {
+    const { host, page, off } = pickerHost(dir, CONTROLS)
+    const data = Buffer.from('%PDF-1.4 소스').toString('base64')
+    const give = (i, name) => host.attach({ i, name, data })
+    // the picker the control opens
+    assert.equal(await give(1, '소스.pdf'), true)
+    assert.equal(page.chosen.length, 1)
+    assert.deepEqual([page.chosen[0].backendNodeId, page.chosen[0].session, page.chosen[0].objectId], [41, '', undefined])
+    assert.equal(path.basename(page.chosen[0].files[0]), '소스.pdf')
+    assert.equal(fs.readFileSync(page.chosen[0].files[0]).toString(), '%PDF-1.4 소스', '받은 바이트 그대로')
+    assert.equal(page.fields[0].__proFieldBefore, true, '누르기 전에 있던 칸에는 표시')
+    assert.ok(off())
+    // no picker: the one field the press made
+    page.chosen.length = 0
+    assert.equal(await give(2, '둘째.pdf'), true)
+    assert.deepEqual(page.chosen.map((c) => c.objectId), [`field:new${page.made}`])
+    assert.equal(path.basename(page.chosen[0].files[0]), '둘째.pdf')
+    assert.ok(off())
+    // nothing made, two made, another page, another view of the same document: nothing is filled
+    page.chosen.length = 0
+    for (const i of [3, 4, 5, 6]) {
+      await assert.rejects(give(i, 'x.pdf'), /the control opened no file picker and made no file field of its own/, `단추 ${i}`)
+      assert.ok(off(), `단추 ${i}: 가로채기를 끈다`)
+    }
+    assert.deepEqual(page.chosen, [])
+    // a file field itself: straight in, no press and no interception
+    page.intercept.clear()
+    assert.equal(await give(0, '바로.pdf'), true)
+    assert.deepEqual(page.chosen.map((c) => c.objectId), ['element:0'])
+    assert.equal(page.intercept.size, 0)
+    assert.equal(page.boxes, 0, '어느 경우에도 이 PC 에 시스템 파일 창이 뜨지 않았다')
+    await host.close()
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('페이지 스크립트: 누르기 전에 있던 파일 칸에 표시 → 새로 생긴 칸이 꼭 하나일 때만 그 칸, 표시가 없는 문서(다른 페이지) · 다른 표시 · 같은 문서의 다른 화면에서는 없음', () => {
+  const page = (fields, window = {}, href = 'https://site.test/a') => ({ document: { querySelectorAll: () => fields }, window, location: { href } })
+  const run = (fn, ctx, token) => vm.runInNewContext(`(${fn})(${JSON.stringify(token)})`, ctx)
+  const old = { id: 'old' }, made = { id: 'made' }
+  const ctx = page([old])
+  assert.equal(run(P.MARK_FILE_FIELDS_JS, ctx, 't1'), 1)
+  assert.equal(run(P.NEW_FILE_FIELD_JS, ctx, 't1'), null, '새 칸이 없다')
+  ctx.document = { querySelectorAll: () => [old, made] }
+  assert.equal(run(P.NEW_FILE_FIELD_JS, ctx, 't1'), made)
+  assert.equal(run(P.NEW_FILE_FIELD_JS, ctx, 't2'), null, '이번 attach 의 표시가 아니다(표시가 실패해 앞의 것이 남음)')
+  ctx.location = { href: 'https://site.test/profile' }
+  assert.equal(run(P.NEW_FILE_FIELD_JS, ctx, 't1'), null, '누른 뒤 같은 문서에서 다른 화면으로 갔다')
+  ctx.location = { href: 'https://site.test/a' }
+  ctx.document = { querySelectorAll: () => [old, made, { id: 'more' }] }
+  assert.equal(run(P.NEW_FILE_FIELD_JS, ctx, 't1'), null, '새 칸이 둘')
+  assert.equal(run(P.NEW_FILE_FIELD_JS, page([made]), 't1'), null, '표시하지 않은 문서')
+})

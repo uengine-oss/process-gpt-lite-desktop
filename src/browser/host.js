@@ -24,6 +24,7 @@
 const path = require('node:path')
 const os = require('node:os')
 const fs = require('node:fs')
+const { randomUUID } = require('node:crypto')
 const { Cdp, withTimeout } = require('./cdp')
 const P = require('./pageScripts')
 const { agentMay, appNames, nameToCheck, hereAddress, underAppSite, couldBeLocal, onAppPort, bare } = require('../policy')
@@ -111,7 +112,7 @@ function selfHosts() {
 function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir(), 'pgl-browser'), appServer = () => null, notice = () => {} } = {}) {
   const { BrowserWindow, session: electronSession } = electron
   const state = { user: null, partition: null, tabs: [], active: null, live: { minMs: 333, width: 1024, height: 640 }, snap: { maxEls: 120, maxText: 3000, budgetMs: 1500 },
-    step: { navMs: 20000, settleMs: 1500, snapMs: 6000, shotMs: 6000 }, frameOf: new Map(), shown: false, seq: 0, quitting: false, files: new Set(),
+    step: { navMs: 20000, settleMs: 1500, snapMs: 6000, shotMs: 6000, pickerMs: 8000 }, frameOf: new Map(), shown: false, seq: 0, quitting: false, files: new Set(),
     busy: false, noPrivate: false, popups: 0, coming: 0, dialogs: [], refused: [], toldAt: 0, ensuring: null, replacing: null, names: new Map(), here: new Map(),
     ends: new Map(), marked: new Map() }
   // (this PC's names: its own, and the names resolved to it a moment ago — here)
@@ -330,7 +331,6 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
     if (!opener && !wc.getURL()) await wc.loadURL('about:blank').catch(() => {})
     tab.cdp = new Cdp(wc.debugger, { guard: String(P.GUARD_JS) })
     tab.cdp.on('event', (method, p, sid) => {
-      if (method === 'Page.fileChooserOpened' && tab.chooser) tab.chooser({ ...p, session: sid })
       // the page closed its own window (pageScripts GUARD_JS window.close): this tab goes, the work goes back to the page that opened it
       if (method === 'Runtime.consoleAPICalled' && !sid && p.type === 'debug' && p.args?.[0]?.value === '__pgl_close_tab__') {
         log('[browser] the page closed its own window')
@@ -546,6 +546,25 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
     await mouse('mousePressed', e.cx, e.cy)
     await mouse('mouseReleased', e.cx, e.cy)
     return e
+  }
+  // While fn(opened, heard) runs (a press and what follows it), a file picker the page opens is intercepted on each of the tab's sessions
+  // (Page.setInterceptFileChooserDialog): it is not shown on this PC, and it is never answered here, so nothing is chosen. opened: a
+  // promise of the first picker heard ({backendNodeId, session}); heard(): that picker, or null. Interception ends with fn: a person working
+  // a window shown here gets the system's own box again. (Without this, a press on a control that makes its file field and presses it, as
+  // NotebookLM's 「파일 업로드」 does, opened a real file box on this PC from a hidden window, and the task waited on it — 2026-11-29)
+  async function catchingPicker(t, fn) {
+    const sessions = [...t.cdp.sessions]
+    let picker = null, found
+    const opened = new Promise((resolve) => { found = resolve })
+    const on = (method, p, sid) => { if (method === 'Page.fileChooserOpened' && !picker) { picker = { ...p, session: sid || '' }; found(picker) } }
+    t.cdp.on('event', on)
+    try {
+      await Promise.all(sessions.map((s) => t.cdp.send('Page.setInterceptFileChooserDialog', { enabled: true }, s).catch(() => {})))
+      return await fn(opened, () => picker)
+    } finally {
+      t.cdp.off('event', on)
+      await Promise.all(sessions.map((s) => t.cdp.send('Page.setInterceptFileChooserDialog', { enabled: false }, s).catch(() => {})))
+    }
   }
   async function eachFrame(fn) {
     const t = tab()
@@ -812,11 +831,16 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
       const vp = viewport()
       return { x: Math.round(e.cx), y: Math.round(e.cy), w: vp.width, h: vp.height }
     },
+    // → { picker } — picker: the press opened the page's file picker (a control that makes its file field when pressed, as NotebookLM's
+    // 「파일 업로드」 does). It is not shown and not answered, so nothing is chosen; the server tells the agent to give the file with attach,
+    // which presses the control itself (server lib/browser.js · lib/browserServer.js click — the same answer as the server's own browser)
     async click({ i }) {
       const t = tab()
-      await withTimeout(pressAt(i), 9000, 'the click')
-      await settle(t)
-      return true
+      return catchingPicker(t, async (_opened, heard) => {
+        await withTimeout(pressAt(i), 9000, 'the click')
+        await settle(t)
+        return { picker: !!heard() }
+      })
     },
     async fill({ i, text = '', enter = false }) {
       const t = tab()
@@ -874,7 +898,8 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
     words: async () => { const w = await tab().cdp.call(tab().cdp.main, P.PAGE_WORDS_JS, [], { ms: 5000 }); return typeof w === 'string' ? w.slice(0, MAX_WORDS) : w },
     text: () => tab().cdp.call(tab().cdp.main, () => (document.body ? document.body.innerText.slice(0, 6000) : ''), [], { ms: state.step.snapMs }),
     async stop() { await tab().cdp.send('Page.stopLoading').catch(() => {}); return true },
-    // a file the task was given, into the page's file field — or through the file picker the control opens
+    // a file the task was given, into the page's file field — or through the file picker the control opens, or (no picker came) into the
+    // one file field the press made (server lib/browserServer.js attach)
     async attach({ i, name, data }) {
       const t = tab()
       const file = await writeTemp(name, Buffer.from(String(data || ''), 'base64'))
@@ -884,18 +909,23 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
         await t.cdp.send('DOM.setFileInputFiles', { files: [file], objectId }, session)
         return true
       }
-      const sessions = [...t.cdp.sessions]
-      await Promise.all(sessions.map((s) => t.cdp.send('Page.setInterceptFileChooserDialog', { enabled: true }, s).catch(() => {})))
-      try {
-        const opened = new Promise((resolve) => { t.chooser = resolve })
+      // the file fields already in the control's frame are marked first: if no picker comes, only a field this press made is used
+      // (this attach's own mark: a mark that fails leaves no fallback — an earlier attach's mark does not count)
+      const token = randomUUID()
+      await t.cdp.call(e.fid, P.MARK_FILE_FIELDS_JS, [token], { ms: 3000 }).catch(() => {})
+      return catchingPicker(t, async (opened) => {
         await pressAt(i)
-        const c = await withTimeout(opened, 8000, 'the file picker')
-        await t.cdp.send('DOM.setFileInputFiles', { files: [file], backendNodeId: c.backendNodeId }, c.session || '')
+        const c = await withTimeout(opened, state.step.pickerMs, 'the file picker').catch(() => null)
+        if (c) {
+          await t.cdp.send('DOM.setFileInputFiles', { files: [file], backendNodeId: c.backendNodeId }, c.session || '')
+          return true
+        }
+        // no picker came: the control made its file field in the page instead (hidden) — exactly one new field, else nothing is filled
+        const { objectId, session } = await t.cdp.call(e.fid, P.NEW_FILE_FIELD_JS, [token], { ms: 3000, byValue: false })
+        if (!objectId) throw new Error('the control opened no file picker and made no file field of its own')
+        await t.cdp.send('DOM.setFileInputFiles', { files: [file], objectId }, session)
         return true
-      } finally {
-        t.chooser = null
-        await Promise.all(sessions.map((s) => t.cdp.send('Page.setInterceptFileChooserDialog', { enabled: false }, s).catch(() => {})))
-      }
+      })
     },
     // takeover from a viewer's card (web, phone): their clicks and keys, as fractions of the screen
     async input(ev = {}) {

@@ -229,6 +229,24 @@ const FOCUS_JS = (i, value) => {
 const MARK_SECRET_JS = (i) => { const e = document.querySelector(`[data-pro-idx="${i}"]`); if (e) e.setAttribute('data-pro-secret', '') }
 const IS_FILE_JS = (i) => { const e = document.querySelector(`[data-pro-idx="${i}"]`); return !!e && e.tagName === 'INPUT' && e.type === 'file' }
 const ELEMENT_AT_JS = (i) => document.querySelector(`[data-pro-idx="${i}"]`)
+// attach on a control that is not a file field (as the server's lib/browserServer.js attach): the file fields already in the frame are
+// marked before the press (an expando on each, and on the document's window); when no picker comes, the one field the press made — a
+// hidden one, as NotebookLM's 「파일 업로드」 makes — gets the file. None, more than one, or a new document (the press went to another
+// page: no marks there) → null, and nothing is filled.
+// The mark carries this attach's token and the page's address: a mark that failed (an earlier attach's stays behind) or a press that
+// moved the page to another view in the same document (a single-page site's route) → null too.
+const MARK_FILE_FIELDS_JS = (token) => {
+  const fields = document.querySelectorAll('input[type=file]')
+  for (const e of fields) e.__proFieldBefore = true
+  window.__proFieldsMarked = { token, href: location.href }
+  return fields.length
+}
+const NEW_FILE_FIELD_JS = (token) => {
+  const m = window.__proFieldsMarked
+  if (!m || m.token !== token || m.href !== location.href) return null
+  const fresh = [...document.querySelectorAll('input[type=file]')].filter((e) => !e.__proFieldBefore)
+  return fresh.length === 1 ? fresh[0] : null
+}
 // an iframe's content box in its parent's pixels (called on the iframe element)
 const OWNER_BOX_JS = function () {
   const r = this.getBoundingClientRect()
@@ -237,4 +255,4 @@ const OWNER_BOX_JS = function () {
 }
 
 module.exports = { SECRET_SELECTOR, IS_SECRET_JS, DESCRIBE_JS, PAGE_WORDS_JS, SNAPSHOT_JS, GUARD_JS, DIALOGS_JS, MASK_ON_JS, MASK_OFF_JS, ELEMENT_JS, FOCUS_JS, MARK_SECRET_JS,
-  IS_FILE_JS, ELEMENT_AT_JS, OWNER_BOX_JS }
+  IS_FILE_JS, ELEMENT_AT_JS, MARK_FILE_FIELDS_JS, NEW_FILE_FIELD_JS, OWNER_BOX_JS }
