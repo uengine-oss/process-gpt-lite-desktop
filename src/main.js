@@ -20,6 +20,7 @@ const { app, BrowserWindow, Menu, ipcMain, shell, session, net, screen, clipboar
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const settings = require('./settings')
+const { sessionIpc } = require('./sessionIpc')
 const server = require('./server')
 const policy = require('./policy')
 const downloads = require('./downloads')
@@ -53,6 +54,7 @@ app.userAgentFallback = app.userAgentFallback
   .replace(/ process-gpt-lite-desktop\/\S+/i, '')
 
 let win = null
+let booted = false // start() has opened what is sealed (settings.openSealed): no window before
 let lastFailure = null // what the offline page shows
 let trayBadge = null // the tray icon and the count of Home cards waiting (tray.js) — made in start()
 
@@ -64,6 +66,8 @@ if (HOOK_AT > 0) {
   app.quit()
 } else {
   app.on('second-instance', () => {
+    // (still opening what is sealed — maybe the keychain's own question is up: the window comes when it is done)
+    if (!booted) return
     if (!win) return createWindow()
     if (win.isMinimized()) win.restore()
     win.show()
@@ -71,13 +75,21 @@ if (HOOK_AT > 0) {
   })
   app.whenReady().then(start)
   app.on('window-all-closed', () => { if (!MAC) app.quit() })
-  app.on('activate', () => { if (!win && app.isReady()) createWindow() })
+  app.on('activate', () => { if (!win && booted) createWindow() })
 }
 
-function start() {
+async function start() {
   settings.init(app.getPath('userData'), safeStorage)
   // (tests only — an app that is not packaged: as on a computer whose keychain cannot be used — the page keeps its sign-in itself)
-  if (!app.isPackaged && process.env.PGL_DESKTOP_NO_SEAL === '1') settings.setNoSeal(true)
+  const noSeal = !app.isPackaged && process.env.PGL_DESKTOP_NO_SEAL === '1'
+  if (noSeal) settings.setNoSeal(true)
+  // The keychain, once a start and only through safeStorage's asynchronous API, whose key the disk's cookies share (one read — macOS asks
+  // about 「Process GPT Lite Safe Storage」 at most for that one): everything sealed in the settings (the web app's sign-in, the gate's
+  // password, the device token) is opened into memory before the window, which reads its sign-in synchronously as it starts
+  // (pgl:session:get). Main's thread is not held while the keychain answers (the synchronous API held it)
+  // (not in the tests' no-seal mode: a keychain prompt there would hold back the window of a desktop e2e run)
+  if (!noSeal) await settings.openSealed().catch(() => false)
+  booted = true
   if (!settings.get().lang) settings.set({ lang: /^ko\b/i.test(app.getLocale()) ? 'ko' : 'en' })
   app.setAboutPanelOptions({ applicationName: 'Process GPT Lite', applicationVersion: app.getVersion(), copyright: '© uEngine' })
   if (MAC && !app.isPackaged) { try { app.dock.setIcon(path.join(__dirname, '..', 'build', 'icon.png')) } catch { /* no icon yet */ } }
@@ -408,7 +420,7 @@ ipcMain.handle('pgl:connect', async (e, v) => {
   const r = await server.check(input, { fetch: net.fetch, user, pass })
   if (!r.ok) return r
   settings.useServer(r.server, r.authOrigins, r.appOrigins)
-  settings.setGate(user, pass)
+  await settings.setGate(user, pass)
   // the count was the last server's (its page sends its own once it loads)
   trayBadge?.set(0)
   buildMenu()
@@ -560,18 +572,19 @@ ipcMain.handle('pgl:runner:status', async (e) => {
   return runnerStatus()
 })
 ipcMain.handle('pgl:runner:may-pair', (e, userId) => (fromServerPage(e) ? !settings.optedOut(serverUrl(), String(userId || '')) : false))
-ipcMain.handle('pgl:runner:pair', (e, v) => {
+ipcMain.handle('pgl:runner:pair', async (e, v) => {
   if (!fromServerPage(e)) return { ok: false, reason: 'denied' }
   const token = String(v?.token || '')
   if (!TOKEN.test(token) || !ID.test(String(v?.deviceId || '')) || !ID.test(String(v?.userId || ''))) return { ok: false, reason: 'invalid' }
-  settings.setPairing(serverUrl(), { token, deviceId: String(v.deviceId), userId: String(v.userId), userName: String(v?.userName || '').slice(0, 80) })
+  // (sealed before the runner starts with it — settings.setPairing)
+  await settings.setPairing(serverUrl(), { token, deviceId: String(v.deviceId), userId: String(v.userId), userName: String(v?.userName || '').slice(0, 80) })
   startRunner()
   return { ok: true }
 })
-ipcMain.handle('pgl:runner:forget', (e, v) => {
+ipcMain.handle('pgl:runner:forget', async (e, v) => {
   if (!fromServerPage(e)) return { ok: false }
   stopRunner()
-  settings.forgetPairing(serverUrl(), { optOut: !!v?.optOut })
+  await settings.forgetPairing(serverUrl(), { optOut: !!v?.optOut })
   sendRunnerState()
   return { ok: true }
 })
@@ -590,19 +603,13 @@ ipcMain.handle('pgl:runner:detect', async (e) => {
   return runnerStatus()
 })
 
-// ---------- the web app's sign-in, sealed with the system's keychain (0.2.6) ----------
-// The page's session (src/sessionStore.js — its access and refresh tokens) is kept by main in desktop-settings.json, sealed with
-// safeStorage (settings.webSession) per origin, not in the page's localStorage. Only the chosen server's own pages, in the main window's
-// top frame; synchronous (the page reads it as it starts and keeps it in its preload). {sealed: false}: it cannot be sealed here
-// (settings.canSealWeb) — the page keeps it itself, as a browser does. kept: the app has kept this origin's sign-in before — a copy in the
-// page's storage is then not taken (src/sessionStore.js)
-const sessionOrigin = (e) => policy.originOf(String(e.senderFrame?.url || ''))
-const sessionCall = (e, fn) => {
-  try { e.returnValue = fromServerPage(e) && e.senderFrame === e.sender.mainFrame && sessionOrigin(e) ? fn(sessionOrigin(e)) : null } catch { e.returnValue = null }
-}
-ipcMain.on('pgl:session:get', (e) => sessionCall(e, (o) => (settings.canSealWeb() ? { sealed: true, value: settings.webSession(o), kept: settings.webSessionKept(o) } : { sealed: false })))
-ipcMain.on('pgl:session:set', (e, v) => sessionCall(e, (o) => (typeof v === 'string' && settings.setWebSession(o, v))))
-ipcMain.on('pgl:session:clear', (e) => sessionCall(e, (o) => settings.forgetWebSession(o)))
+// ---------- the web app's sign-in, sealed with the system's keychain (0.2.6 — src/sessionIpc.js) ----------
+// (the chosen server's own pages, in the main window's top frame; the keychain is never read there — opened once in start())
+sessionIpc({
+  ipcMain, settings,
+  allowed: (e) => fromServerPage(e) && e.senderFrame === e.sender.mainFrame,
+  originOf: (e) => policy.originOf(String(e.senderFrame?.url || '')),
+})
 
 // ---------- 챔피언 폴더: a folder of this computer kept as a Lite folder (runner/sync.js — desktop 0.2.5) ----------
 // The page asks (pglDesktop.folders); main picks the folder in the system's own dialog, and asks the person once more in a system dialog

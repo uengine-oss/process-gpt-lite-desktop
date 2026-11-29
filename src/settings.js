@@ -7,7 +7,7 @@
 //   appOrigins · appSeen — the same for the server's own addresses by its own account (server.js appOriginsOf — 0.2.6: the agent browser
 //                  keeps off them too)
 //   gate         — { user, pass } basic-auth pair for a server published behind one; pass encrypted with the
-//                  OS keychain (safeStorage) when it is available
+//                  OS keychain (safeStorage — its asynchronous API, opened once a start: openSealed) when it is available
 //   window       — { x, y, width, height, maximized }
 //   lang         — 'ko' | 'en': the web app's language last seen (menu labels)
 //   runner       — { [server]: {token, enc, deviceId, userId, userName} }: this computer's device token for the local CLI agents of the
@@ -32,9 +32,12 @@ let file = ''
 let data = {}
 let safe = null
 
+// → the settings read (the values sealed in them open once openSealed() has run)
 function init(dir, safeStorage) {
   file = path.join(dir, 'desktop-settings.json')
   safe = safeStorage || null
+  usable = false
+  opened.clear()
   try { data = JSON.parse(fs.readFileSync(file, 'utf8')) || {} } catch { data = {} }
   if (typeof data !== 'object' || Array.isArray(data)) data = {}
   return data
@@ -83,30 +86,112 @@ function useServer(server, authOrigins = [], appOrigins = []) {
   return set({ server, recent, authOrigins: auth, appOrigins: app, authSeen: { ...(data.authSeen || {}), [server]: auth }, appSeen: { ...(data.appSeen || {}), [server]: app } })
 }
 
-const canEncrypt = () => { try { return !!safe && safe.isEncryptionAvailable() } catch { return false } }
+// ---------- the keychain (safeStorage) — its asynchronous API only (0.2.11) ----------
+// safeStorage's asynchronous API and the disk's cookies (fuse EnableCookieEncryption) share Chromium's os_crypt_async key: one read of
+// the keychain a start (macOS: the item 「Process GPT Lite Safe Storage」 — docs/DEVELOPER-NOTES.ko.md 「macOS 키체인 확인 창」). The
+// synchronous API (isEncryptionAvailable · encryptString · decryptString — deprecated in Electron 45, gone in 46) read it once more and
+// is never called here. openSealed() — once a start, at app ready, before the window (main.js start) — asks for the key and opens every
+// value sealed here into memory for the process' lifetime (the app is a single instance and nothing else writes this file): the getters
+// (gate · pairing · webSession) answer from there, never from the keychain. Values the synchronous API sealed (desktop 0.2.10 and before)
+// open the same way: the same key and format (Electron: "Data encrypted with safeStorage.encryptString can be decrypted with
+// safeStorage.decryptStringAsync"). One whose key has changed since (shouldReEncrypt) is sealed again and written back. The setters seal
+// before they write — in the order they were asked (one after another) — and return a promise.
+let usable = false // the key is there (openSealed): what isEncryptionAvailable said before
+const opened = new Map() // a sealed value (its base64, as in the file) → what it holds
+let order = Promise.resolve()
+const inOrder = (fn) => { const p = order.then(fn); order = p.catch(() => {}); return p }
+const PROBE = 'pgl-desktop'
+
+// every value sealed in the settings: [its base64, put(another base64) — in its place]
+function sealedSpots() {
+  const spots = []
+  const g = data.gate
+  if (g?.enc && typeof g.pass === 'string' && g.pass) spots.push([g.pass, (v) => { data = { ...data, gate: { ...data.gate, pass: v } } }])
+  for (const [s, p] of Object.entries(data.runner || {})) {
+    if (p?.token?.enc && typeof p.token.v === 'string' && p.token.v) {
+      spots.push([p.token.v, (v) => { data = { ...data, runner: { ...data.runner, [s]: { ...data.runner[s], token: { ...data.runner[s].token, v } } } } }])
+    }
+  }
+  for (const [o, x] of Object.entries(data.webSession || {})) {
+    if (x?.enc && typeof x.v === 'string' && x.v) spots.push([x.v, (v) => { data = { ...data, webSession: { ...data.webSession, [o]: { ...data.webSession[o], v } } } }])
+  }
+  return spots
+}
+// (what the settings no longer hold leaves memory too)
+function prune() {
+  const live = new Set(sealedSpots().map(([b]) => b))
+  for (const k of opened.keys()) if (!live.has(k)) opened.delete(k)
+}
+const sealB64 = async (v) => Buffer.from(await safe.encryptStringAsync(v)).toString('base64')
+
+// → whether the keychain can be used here. Never throws; a value that cannot be opened (another key, the keychain refused) stays in the
+// file as it is and reads as nothing — as before
+function openSealed() {
+  return inOrder(async () => {
+    usable = false
+    opened.clear()
+    if (!safe || typeof safe.isAsyncEncryptionAvailable !== 'function') return false
+    try { usable = (await safe.isAsyncEncryptionAvailable()) === true } catch { usable = false }
+    // (it says true once the encryptor is made, with a key or without — the keychain refused: then sealing fails)
+    if (usable) { try { usable = !!(await safe.encryptStringAsync(PROBE))?.length } catch { usable = false } }
+    let resealed = false
+    for (const [b64, put] of sealedSpots()) {
+      try {
+        const r = await safe.decryptStringAsync(Buffer.from(b64, 'base64'))
+        const value = String(r?.result ?? '')
+        opened.set(b64, value)
+        if (r?.shouldReEncrypt && usable && value) {
+          try { const again = await sealB64(value); put(again); opened.set(again, value); resealed = true } catch { /* stays as it was: it opens */ }
+        }
+      } catch { /* not opened: reads as nothing */ }
+    }
+    if (resealed) { save(); prune() }
+    return usable
+  })
+}
+
+// basic-auth pair: the password sealed where the keychain can be used, else only base64 (as before)
 function setGate(user, pass) {
-  if (!user) return set({ gate: null })
-  if (canEncrypt()) return set({ gate: { user, pass: safe.encryptString(pass || '').toString('base64'), enc: true } })
-  return set({ gate: { user, pass: Buffer.from(pass || '').toString('base64'), enc: false } })
+  return inOrder(async () => {
+    if (!user) return set({ gate: null })
+    const p = String(pass || '')
+    if (!usable) return set({ gate: { user, pass: Buffer.from(p).toString('base64'), enc: false } })
+    const b = p ? await sealB64(p) : ''
+    if (b) opened.set(b, p)
+    set({ gate: { user, pass: b, enc: true } })
+    prune()
+    return data
+  })
 }
 function gate() {
   const g = data.gate
   if (!g?.user) return null
-  try {
-    const raw = Buffer.from(g.pass || '', 'base64')
-    return { user: g.user, pass: g.enc ? safe.decryptString(raw) : raw.toString() }
-  } catch { return { user: g.user, pass: '' } }
+  if (g.enc) return { user: g.user, pass: (g.pass && opened.get(g.pass)) || '' }
+  try { return { user: g.user, pass: Buffer.from(g.pass || '', 'base64').toString() } } catch { return { user: g.user, pass: '' } }
 }
 
 // ---------- the local runner's pairing (one per server) ----------
-const seal = (v) => (canEncrypt() ? { v: safe.encryptString(v).toString('base64'), enc: true } : { v: Buffer.from(v).toString('base64'), enc: false })
-const unseal = (x) => { try { const raw = Buffer.from(x.v || '', 'base64'); return x.enc ? safe.decryptString(raw) : raw.toString() } catch { return '' } }
+async function seal(v) {
+  if (!usable) return { v: Buffer.from(v).toString('base64'), enc: false }
+  const b = await sealB64(v)
+  opened.set(b, v)
+  return { v: b, enc: true }
+}
+const unseal = (x) => {
+  if (x.enc) return (typeof x.v === 'string' && opened.get(x.v)) || ''
+  try { return Buffer.from(x.v || '', 'base64').toString() } catch { return '' }
+}
 function setPairing(server, { token, deviceId, userId, userName = '' }) {
-  const all = { ...(data.runner || {}) }
-  all[server] = { token: seal(token), deviceId, userId, userName }
-  const out = { ...(data.runnerOptOut || {}) }
-  if (out[server]) out[server] = out[server].filter((u) => u !== userId)
-  return set({ runner: all, runnerOptOut: out })
+  return inOrder(async () => {
+    const sealed = await seal(String(token))
+    const all = { ...(data.runner || {}) }
+    all[server] = { token: sealed, deviceId, userId, userName }
+    const out = { ...(data.runnerOptOut || {}) }
+    if (out[server]) out[server] = out[server].filter((u) => u !== userId)
+    set({ runner: all, runnerOptOut: out })
+    prune()
+    return data
+  })
 }
 function pairing(server) {
   const p = (data.runner || {})[server]
@@ -114,14 +199,19 @@ function pairing(server) {
   const token = unseal(p.token)
   return token ? { token, deviceId: p.deviceId, userId: p.userId, userName: p.userName || '' } : null
 }
-// optOut: this person disconnected this computer on purpose — the page does not pair it again by itself
+// optOut: this person disconnected this computer on purpose — the page does not pair it again by itself. (After a pairing still being
+// sealed — in order)
 function forgetPairing(server, { optOut = false } = {}) {
-  const all = { ...(data.runner || {}) }
-  const was = all[server]
-  delete all[server]
-  const out = { ...(data.runnerOptOut || {}) }
-  if (optOut && was?.userId) out[server] = [...new Set([...(out[server] || []), was.userId])]
-  return set({ runner: all, runnerOptOut: out })
+  return inOrder(() => {
+    const all = { ...(data.runner || {}) }
+    const was = all[server]
+    delete all[server]
+    const out = { ...(data.runnerOptOut || {}) }
+    if (optOut && was?.userId) out[server] = [...new Set([...(out[server] || []), was.userId])]
+    set({ runner: all, runnerOptOut: out })
+    prune()
+    return data
+  })
 }
 const optedOut = (server, userId) => ((data.runnerOptOut || {})[server] || []).includes(userId)
 const FINISH_MINUTES = [1, 3, 5, 10, 30, 60]
@@ -139,33 +229,45 @@ const runnerPrefs = () => ({ enabled: data.runnerPrefs?.enabled !== false, ask: 
 let noSeal = false
 const setNoSeal = (v) => { noSeal = !!v }
 function canSealWeb() {
-  if (noSeal || !canEncrypt()) return false
+  if (noSeal || !usable) return false
   try { if (process.platform === 'linux' && safe.getSelectedStorageBackend?.() === 'basic_text') return false } catch { /* older Electron */ }
   return true
 }
 const MAX_WEB_SESSION = 64 * 1024
+// (from memory — openSealed opened it at the start, setWebSession put it there)
 function webSession(origin) {
   const x = (data.webSession || {})[origin]
-  if (!x?.enc || !canSealWeb()) return null
-  try { return safe.decryptString(Buffer.from(x.v || '', 'base64')) || null } catch { return null }
+  if (!x?.enc || typeof x.v !== 'string' || !canSealWeb()) return null
+  return opened.get(x.v) || null
 }
-// → false when it was not kept (the keychain refused, too long, or the settings file could not be written): the page then holds it for
-// this load only, and a copy in its own storage stays there
+// → a promise of false when it was not kept (the keychain refused, too long, or the settings file could not be written): the page then
+// holds it for this load only, and a copy in its own storage stays there. true: sealed and on the disk
 function setWebSession(origin, value) {
   const v = String(value ?? '')
-  if (!origin || !canSealWeb() || !v || v.length > MAX_WEB_SESSION) return false
-  let sealed
-  try { sealed = safe.encryptString(v).toString('base64') } catch { return false }
-  const kept = [...new Set([...(data.webSessionKept || []).filter((o) => o !== origin), origin])].slice(-50)
-  return setSaved({ webSession: { ...(data.webSession || {}), [origin]: { v: sealed, enc: true } }, webSessionKept: kept })
+  if (!origin || !canSealWeb() || !v || v.length > MAX_WEB_SESSION) return Promise.resolve(false)
+  return inOrder(async () => {
+    let sealed
+    try { sealed = await sealB64(v) } catch { return false }
+    if (!sealed) return false
+    const kept = [...new Set([...(data.webSessionKept || []).filter((o) => o !== origin), origin])].slice(-50)
+    if (!setSaved({ webSession: { ...(data.webSession || {}), [origin]: { v: sealed, enc: true } }, webSessionKept: kept })) return false
+    opened.set(sealed, v)
+    prune()
+    return true
+  })
 }
 // this origin's sign-in has been kept here before (a sign-out since does not change it)
 const webSessionKept = (origin) => !!origin && (data.webSessionKept || []).includes(origin)
+// → a promise of whether it is gone from the disk (after a sign-in still being sealed — in order)
 function forgetWebSession(origin) {
-  if (!(data.webSession || {})[origin]) return true
-  const all = { ...data.webSession }
-  delete all[origin]
-  return setSaved({ webSession: all })
+  return inOrder(() => {
+    if (!(data.webSession || {})[origin]) return true
+    const all = { ...data.webSession }
+    delete all[origin]
+    const ok = setSaved({ webSession: all })
+    if (ok) prune()
+    return ok
+  })
 }
 
 // ---------- the folders of this computer kept as Lite folders (runner/sync.js) — one person's on one server ----------
@@ -209,5 +311,5 @@ function seatStore(server, userId) {
   }
 }
 
-module.exports = { init, get, set, useServer, noteAuthOrigins, setGate, gate, setPairing, pairing, forgetPairing, optedOut, runnerPrefs, finishMinutesOf, FINISH_MINUTES, browserPrefOf, BROWSER_PREFS, folderStore,
+module.exports = { init, openSealed, get, set, useServer, noteAuthOrigins, setGate, gate, setPairing, pairing, forgetPairing, optedOut, runnerPrefs, finishMinutesOf, FINISH_MINUTES, browserPrefOf, BROWSER_PREFS, folderStore,
   seatStore, canSealWeb, setNoSeal, webSession, setWebSession, forgetWebSession, webSessionKept, MAX_WEB_SESSION }
