@@ -133,7 +133,9 @@ const badge = local ? {} : {
 }
 // the web app's sign-in (0.2.6 — src/sessionStore.js): kept by main, sealed with the system's keychain, not in the page's localStorage.
 // Read from main once a page, when the page first asks (main answers only the chosen server's own pages), and held here; set · clear
-// wait for main to have kept it. sealed() false: it cannot be sealed on this computer — the page keeps it itself, as a browser does.
+// wait for main to have kept it. Synchronous, as the page's API is — the keychain is not read in them: main opened what it keeps once,
+// at its start, and seals with safeStorage's asynchronous API before it answers set (src/sessionIpc.js · settings.openSealed).
+// sealed() false: it cannot be sealed on this computer — the page keeps it itself, as a browser does.
 // keptBefore(): the app has kept this server's sign-in before — a copy in the page's storage is then not taken.
 let held // undefined: not asked yet · null: main does not keep it for this page · {sealed, value}
 const heldNow = () => {
