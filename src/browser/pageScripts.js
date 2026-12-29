@@ -2,18 +2,27 @@
 // What runs inside the pages of the browser on this PC (host.js — the server's browser agent drives it over the link, desktop 0.2.3).
 // The desktop runs only its own code: the server names an operation, never sends code to run.
 //
-// SECRET_SELECTOR · IS_SECRET_JS · DESCRIBE_JS · PAGE_WORDS_JS · SNAPSHOT_JS are the server's own (server/lib/browserSteps.js), copied
+// SECRET_SELECTOR · IS_SECRET_JS · SIGN_IN_JS · DESCRIBE_JS · PAGE_WORDS_JS · SNAPSHOT_JS are the server's own (server/lib/browserSteps.js), copied
 // as they are — the agent reads this PC's pages exactly as it reads its own browser's; server/test/browserDriver.test.js fails when the
 // two differ. Masking happens here, before anything leaves the PC: a secret field shows only that it is filled in a look (SNAPSHOT_JS),
 // its value is not among the page's words (PAGE_WORDS_JS), it shows dots in the live view (GUARD_JS) and is painted over in the model's
-// picture (MASK_ON_JS).
+// picture (MASK_ON_JS), and it is not drawn at all in a PDF of the page (PRINT_HIDE_JS).
 
 // ---- the server's (keep identical: server/lib/browserSteps.js) ----
 const SECRET_SELECTOR = 'input[type=password], [data-pro-secret], input[autocomplete^="cc-"], input[autocomplete="one-time-code"]'
 
 const IS_SECRET_JS = (e, sel) => e.matches(sel) || /card.?(no|num)|cardnumber|cvc|cvv|csc|otp/i.test(`${e.name} ${e.id}`)
 
-const DESCRIBE_JS = (e) => {
+// (a sign-in page by its structure — the server's own, desktop 0.2.14: a press the person makes by hand in a window shown here is not told
+// to the server on such a page — hostHand)
+const SIGN_IN_JS = (e) => {
+  const SEL = 'input[type=password i], input[autocomplete~="one-time-code" i], input[autocomplete~="username" i], input[autocomplete~="current-password" i], input[autocomplete~="new-password" i], input[autocomplete~="webauthn" i]'
+  const form = e && e.closest ? e.closest('form') : null
+  if (form && form.querySelector(SEL)) return true
+  return !!document.querySelector(SEL)
+}
+
+const DESCRIBE_JS = (e, o) => {
   const tag = e.tagName.toLowerCase()
   const field = tag === 'input' || tag === 'textarea' || tag === 'select' || e.isContentEditable
   const auto = e.autocomplete || ''
@@ -30,7 +39,51 @@ const DESCRIBE_JS = (e) => {
   const submits = (tag === 'button' && (e.type || 'submit') === 'submit') || (tag === 'input' && /^(submit|image)$/.test(e.type))
   // (a submit control's own formaction wins over its form's action — the button's formAction property gives the one that applies)
   const to = link ? link.href : submits && e.form ? (e.formAction || e.form.action) : ''
-  return { name: name.length > 30 ? `${name.slice(0, 29)}…` : name, field: !!field && !button, secret, what, ...(to ? { to: String(to).slice(0, 2000) } : {}) }
+  // what is around it, by the page's structure only (the intent question reads it against what the person picked — lib/browser.js aroundOf):
+  // the text of the nearest dialog, row, list item or menu that holds it, else of the nearest box with a little more text than it (300
+  // characters at most); a menu or a list box the page opened from a control (aria-controls · aria-owns) has that control's row before it;
+  // inMenu: a menu whose opener the page does not name (the server puts the last press's row before it). 200 characters at most
+  // (its shown words one by one, a space between — a dialog's 「취소」 and 「삭제」 side by side are two words, not 「취소삭제」; 400 at most)
+  const T = (x) => {
+    if (!x) return ''
+    const walk = document.createTreeWalker(x, NodeFilter.SHOW_TEXT)
+    const out = []
+    for (let t = walk.nextNode(), n = 0; t && n < 400; t = walk.nextNode()) {
+      const v = t.nodeValue.replace(/\s+/g, ' ').trim()
+      const p = t.parentElement
+      // (hidden by opacity or visibility too — words the page does not show are not around it: confirmation review 2026-12-04; the older
+      // names of the same checks for an older Chromium)
+      if (!v || (p && p.checkVisibility && !p.checkVisibility({ opacityProperty: true, visibilityProperty: true, checkOpacity: true, checkVisibilityCSS: true }))) continue
+      if (o && o.noEditable && p && p.isContentEditable) continue
+      out.push(v)
+      n += v.length + 1
+    }
+    return out.join(' ')
+  }
+  const HOLD = '[role=dialog],[role=alertdialog],dialog,[role=row],tr,li,[role=listitem],[role=option],[role=menu],[role=listbox]'
+  const holder = (x) => {
+    const box = x.parentElement && x.parentElement.closest(HOLD)
+    if (box) return box
+    const own = T(x).length
+    for (let p = x.parentElement, k = 0; p && p !== document.body && k < 4; p = p.parentElement, k++) {
+      const n = T(p).length
+      if (n > own) return n <= 300 ? p : null
+    }
+    return null
+  }
+  const box = holder(e)
+  const role = box ? box.getAttribute('role') || '' : ''
+  const menu = role === 'menu' || role === 'listbox'
+  // (its opener: the one control that names it and that the page marks open — aria-expanded; none marked open, or several: not known — a
+  // menu every row's button names would otherwise read as the first row's, and a lone control that names it is not said to have opened it:
+  // confirmation review 2026-12-04)
+  const openers = menu && box.id ? [...document.querySelectorAll(`[aria-controls="${CSS.escape(box.id)}"],[aria-owns="${CSS.escape(box.id)}"]`)] : []
+  const shown = openers.filter((x) => x.getAttribute('aria-expanded') === 'true')
+  const opener = shown.length === 1 ? shown[0] : null
+  const from = opener ? holder(opener) : null
+  const around = `${from ? `${T(from)} › ` : ''}${T(box)}`.slice(0, 200)
+  return { name: name.length > 30 ? `${name.slice(0, 29)}…` : name, field: !!field && !button, secret, what, ...(to ? { to: String(to).slice(0, 2000) } : {}),
+    ...(around ? { around } : {}), ...(menu && e.getAttribute('role') === 'menuitem' ? { menuItem: true } : {}), ...(menu && !from ? { inMenu: true } : {}) }
 }
 const PAGE_WORDS_JS = () => {
   const b = document.body
@@ -118,6 +171,9 @@ const SNAPSHOT_JS = (opts) => {
 // In every page and frame, from its first moment: secret fields show dots (a field the vault filled is marked data-pro-secret). A page's
 // own alert · confirm · prompt never opens a box on this PC — a box there holds the page, and nobody may be watching: answered as a
 // browser nobody watches answers (the server's own: confirm → cancel, prompt → nothing) and kept for the agent's next look (DIALOGS_JS).
+// A page's print (window.print, execCommand('print') — a 「인쇄」 button) opens this PC's print window even from a hidden window, and holds
+// the page until somebody closes it (measured 2026-12-28): it does nothing here but say so to the host, which lets the person's own press
+// in a window shown here through and leaves the agent a line for its next look (host.js printAsked).
 // Unlike the server's guard it reports nothing: logins typed on this PC stay in this PC's browser.
 const GUARD_JS = () => {
   const css = () => {
@@ -143,6 +199,13 @@ const GUARD_JS = () => {
       w.alert = function alert(m) { keep('alert', m) }
       w.confirm = function confirm(m) { keep('confirm', m); return false }
       w.prompt = function prompt(m) { keep('prompt', m); return null }
+      const say = w.console.debug.bind(w.console)
+      w.print = function print() { say('__pgl_print__') }
+      const exec = w.Document.prototype.execCommand
+      w.Document.prototype.execCommand = function execCommand(c, ...a) {
+        if (String(c).toLowerCase() === 'print') { say('__pgl_print__'); return false }
+        return exec.call(this, c, ...a)
+      }
     } catch { /* another origin: its own guard runs in it */ }
   }
   guard(window)
@@ -178,6 +241,30 @@ const MASK_ON_JS = (sel) => {
   return n
 }
 const MASK_OFF_JS = () => { for (const m of document.querySelectorAll('[data-pro-mask]')) m.remove() }
+
+// A PDF of the page (host.js pdf): the secret fields are not drawn, and they are shown again after. MASK_ON_JS does not do for a print —
+// its boxes are fixed to the screen (repeated on every sheet, none for a field further down) and a PDF keeps the words under a box, even
+// transparent ones (measured 2026-12-28). Set on the element itself, over any style of the page's (no transition: it would still be
+// seen for a moment), with everything in it; its place on the page stays.
+const PRINT_HIDE_JS = (sel) => {
+  const was = window.__proPrintHidden ||= new Map()
+  for (const f of document.querySelectorAll(sel)) {
+    for (const e of [f, ...f.querySelectorAll('*')]) {
+      if (was.has(e) || !e.style) continue
+      was.set(e, { had: e.hasAttribute('style'), props: ['transition', 'visibility'].map((p) => [p, e.style.getPropertyValue(p), e.style.getPropertyPriority(p)]) })
+      e.style.setProperty('transition', 'none', 'important')
+      e.style.setProperty('visibility', 'hidden', 'important')
+    }
+  }
+  return was.size
+}
+const PRINT_SHOW_JS = () => {
+  for (const [e, { had, props }] of window.__proPrintHidden || []) {
+    for (const [p, value, priority] of props) { e.style.removeProperty(p); if (value) e.style.setProperty(p, value, priority) }
+    if (!had && !e.style.length) e.removeAttribute('style')
+  }
+  delete window.__proPrintHidden
+}
 
 // The element numbered i in the last look (SNAPSHOT_JS marks them), as an action needs it: scrolled into view when it is not, its
 // box in this frame's pixels, and whether a press at its middle lands on it (not on something over it).
@@ -250,6 +337,15 @@ const NEW_FILE_FIELD_JS = (token) => {
   const fresh = [...document.querySelectorAll('input[type=file]')].filter((e) => !e.__proFieldBefore)
   return fresh.length === 1 ? fresh[0] : null
 }
+// What a press of the person's at (x, y) of the main frame lands on (desktop 0.2.14 — the server's PageDriver.pressedAt, the same reading):
+// the nearest control holding the element there — a button, a link, a menu item, an option, a tab or a field — as DESCRIBE_JS reads it,
+// without the text typed in an editor; signIn: the page is a sign-in page by its structure; pageTitle: the page's title now. Never a value.
+const PRESS_AT = 'button,a[href],[role=button],[role=link],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=tab],[role=checkbox],[role=radio],[role=switch],input,select,textarea,summary'
+const PRESSED_AT_JS = (D, SI, press, px, py) => {
+  const e = document.elementFromPoint(px, py)
+  const el = (e && e.closest && e.closest(press)) || e
+  return el ? { ...D(el, { noEditable: true }), signIn: SI(el), pageTitle: String(document.title || '') } : null
+}
 // an iframe's content box in its parent's pixels (called on the iframe element)
 const OWNER_BOX_JS = function () {
   const r = this.getBoundingClientRect()
@@ -257,5 +353,5 @@ const OWNER_BOX_JS = function () {
   return { x: r.left + parseFloat(s.borderLeftWidth) + parseFloat(s.paddingLeft), y: r.top + parseFloat(s.borderTopWidth) + parseFloat(s.paddingTop), width: r.width, height: r.height }
 }
 
-module.exports = { SECRET_SELECTOR, IS_SECRET_JS, DESCRIBE_JS, PAGE_WORDS_JS, SNAPSHOT_JS, GUARD_JS, DIALOGS_JS, MASK_ON_JS, MASK_OFF_JS, ELEMENT_JS, FOCUS_JS, MARK_SECRET_JS,
-  IS_FILE_JS, ELEMENT_AT_JS, MARK_FILE_FIELDS_JS, NEW_FILE_FIELD_JS, OWNER_BOX_JS }
+module.exports = { SECRET_SELECTOR, IS_SECRET_JS, SIGN_IN_JS, DESCRIBE_JS, PAGE_WORDS_JS, SNAPSHOT_JS, GUARD_JS, DIALOGS_JS, MASK_ON_JS, MASK_OFF_JS, PRINT_HIDE_JS, PRINT_SHOW_JS, ELEMENT_JS, FOCUS_JS, MARK_SECRET_JS,
+  IS_FILE_JS, ELEMENT_AT_JS, MARK_FILE_FIELDS_JS, NEW_FILE_FIELD_JS, OWNER_BOX_JS, PRESS_AT, PRESSED_AT_JS }

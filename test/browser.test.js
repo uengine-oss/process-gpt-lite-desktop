@@ -9,7 +9,7 @@ const os = require('node:os')
 const path = require('node:path')
 const fs = require('node:fs')
 const { BrowserService, Parts, sendBig, PART, WHOLE, MAX_PARTS, OPEN, OPS } = require('../src/browser/protocol')
-const { webAddress, privateHost, createBrowserHost, requestVerdict, APP_REFUSED, AGENT_HEADER, NOTICE_MS, MAX_WORDS, POPUPS } = require('../src/browser/host')
+const { webAddress, privateHost, createBrowserHost, requestVerdict, APP_REFUSED, AGENT_HEADER, NOTICE_MS, MAX_WORDS, POPUPS, PRINT_NOTE } = require('../src/browser/host')
 const { answersGate } = require('../src/policy')
 const settings = require('../src/settings')
 const P = require('../src/browser/pageScripts')
@@ -110,6 +110,19 @@ test('페이지 스크립트: 비밀 칸의 값은 읽기에도 낱말에도 없
   assert.match(String(P.PAGE_WORDS_JS), /:not\(\[data-pro-secret\]\)/)
   assert.match(String(P.GUARD_JS), /-webkit-text-security:disc/)
   assert.doesNotMatch(String(P.GUARD_JS), /__proVaultCapture/, 'PC 에서 친 로그인은 보고하지 않는다')
+})
+
+// ---- 2026-12-14 change browser-learn-from-pc-view: 사람이 손으로 누른 것(이 PC 에 보인 창) ----
+test('손으로 누른 것을 읽는 스크립트는 값 · 친 글자를 읽지 않고, 로그인 화면은 구조로 — 키는 듣지 않는다', () => {
+  assert.ok(OPS.has('pressedAt'), '「직접 제어」 누름을 먼저 읽는 동작')
+  // (what a press lands on: DESCRIBE_JS without an editor's text — noEditable; the page's own structure says sign-in)
+  assert.match(String(P.PRESSED_AT_JS), /noEditable: true/)
+  assert.match(String(P.PRESSED_AT_JS), /signIn: SI\(el\)/)
+  assert.doesNotMatch(String(P.PRESSED_AT_JS), /\.value\b/, '칸의 값은 읽지 않는다')
+  const host = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src', 'browser', 'host.js'), 'utf8')
+  // (only the left button going down is looked at — never a key event of the window)
+  assert.match(host, /ev\?\.type === 'mouseDown'/)
+  assert.doesNotMatch(host, /type === 'keyDown'|type === 'char'|before-input-event/, '창의 키 입력은 듣지 않는다')
 })
 
 // ---- 2026-11-25 review ----
@@ -578,6 +591,25 @@ test('attach: 단추가 연 창에 넣고, 창이 열리지 않으면 그 누름
     assert.deepEqual(page.chosen.map((c) => c.objectId), ['element:0'])
     assert.equal(page.intercept.size, 0)
     assert.equal(page.boxes, 0, '어느 경우에도 이 PC 에 시스템 파일 창이 뜨지 않았다')
+    await host.close()
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('attach: 서버가 허락받은 주소(expectedUrl)에서만 넣는다 — 누른 뒤 페이지가 다른 주소로 갔으면 연 창에도 새 칸에도 넣지 않는다', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pgl-picker-'))
+  try {
+    let url = 'https://notebooklm.example/notebook/1'
+    const { host, page, off } = pickerHost(dir, { ...CONTROLS,
+      7: { press: (p) => { url = 'https://other.example/'; p.picker(p.field()) } },
+      8: { press: (p) => { url = 'https://other.example/'; p.field() } } })
+    host.state.active.wc.getURL = () => url
+    const give = (i) => { url = 'https://notebooklm.example/notebook/1'; return host.attach({ i, name: 'x.pdf', data: 'eA==', expectedUrl: 'https://notebooklm.example/notebook/1' }) }
+    for (const i of [0, 1, 2]) assert.equal(await give(i), true, `단추 ${i}`)
+    assert.equal(page.chosen.length, 3)
+    page.chosen.length = 0
+    for (const i of [7, 8]) { await assert.rejects(give(i), /upload destination changed/, `단추 ${i}`); assert.ok(off()) }
+    await assert.rejects(host.attach({ i: 0, name: 'x.pdf', data: 'eA==', expectedUrl: 'https://elsewhere.example/' }), /upload destination changed/)
+    assert.deepEqual(page.chosen, [])
     await host.close()
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
@@ -1168,4 +1200,87 @@ test('이 PC 에 보였다가 내려 둔 창(또는 앱을 가린 창)에서 다
   const fresh = host.state.active
   await host.begin({})
   assert.deepEqual([host.state.active, made.length], [fresh, 2])
+})
+
+// ---- desktop 0.2.14: the page as a PDF (the operation itself in a real Electron: browserPdf.test.js) ----
+test('PDF 는 이름 붙은 동작이고 다른 동작과 한 줄에 선다 — 큰 것은 조각으로, 실패는 code 로, 시간 끝도 pdf-timeout', async () => {
+  assert.ok(OPS.has('pdf'))
+  const { svc, out, driver, logs } = service()
+  driver.pdf = async () => null
+  await svc.handle({ type: 'browser', id: 'p0', op: 'pdf', args: {} })
+  assert.equal(replyOf(out, 'p0').code, 'closed', '열기 전에는 지금처럼')
+  await svc.handle({ type: 'browser', id: 'o', op: 'open', args: { user: 'u-1' } })
+  const big = crypto.randomBytes(1_600_000)
+  const order = []
+  driver.pdf = async () => { order.push('pdf'); await new Promise((r) => setTimeout(r, 40)); order.push('pdf done'); return { data: big.toString('base64'), size: big.length } }
+  driver.look = async () => { order.push('look'); return { els: [] } }
+  out.length = 0
+  await Promise.all([svc.handle({ type: 'browser', id: 'p1', op: 'pdf', args: {} }), svc.handle({ type: 'browser', id: 'l', op: 'look', args: {} })])
+  assert.deepEqual(order, ['pdf', 'pdf done', 'look'])
+  const pieces = out.filter((m) => m.type === 'browser-part')
+  assert.ok(pieces.length > 2 && pieces.every((m) => bytes(m) < 1024 * 1024), `${pieces.length}조각`)
+  assert.deepEqual(replyOf(out, 'p1').value, { data: big.toString('base64'), size: big.length })
+  driver.pdf = async () => { throw Object.assign(new Error('the PDF is over 50 MB'), { code: 'pdf-too-large' }) }
+  await svc.handle({ type: 'browser', id: 'p2', op: 'pdf', args: {} })
+  assert.deepEqual([replyOf(out, 'p2').ok, replyOf(out, 'p2').code], [false, 'pdf-too-large'])
+  // the operation's own end: 60 s, by the same code
+  const real = globalThis.setTimeout
+  const limits = [] // (another timer of this process may be set meanwhile)
+  driver.pdf = () => new Promise(() => {})
+  globalThis.setTimeout = (fn, ms, ...a) => { limits.push(ms); return real(fn, 5, ...a) }
+  try { await svc.handle({ type: 'browser', id: 'p3', op: 'pdf', args: {} }) } finally { globalThis.setTimeout = real }
+  assert.deepEqual([limits.includes(60_000), replyOf(out, 'p3').code], [true, 'pdf-timeout'], limits.join(' '))
+  assert.ok(logs.some((l) => /^\[browser\] pdf timeout after \d+ms$/.test(l)), logs.join(' | '))
+})
+
+test('이 PC 의 브라우저가 PDF 를 만든다는 것은 hello 의 caps.browserPdf 로 알린다 — 브라우저가 없으면 false', () => {
+  const { createLocalRunner } = require('../src/runner')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pgl-run-'))
+  try {
+    for (const browser of [{ opened: () => true, at: () => null, close: () => true }, null]) {
+      const r = createLocalRunner({ server: 'http://127.0.0.1:9', token: 't', dataDir: dir, prefs: () => ({ enabled: true }), ask: async () => false, browser })
+      assert.equal(r.link.helloFn().caps.browserPdf, !!browser)
+      // (the tools that drive this browser from a CLI are not in this app: it does not say it has them)
+      assert.equal(r.link.helloFn().caps.liteBrowser, undefined)
+      r.stop()
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('페이지의 인쇄: 보인 창에서 사람이 방금 누른 것(또는 작업이 없을 때)만 인쇄 창으로 — 에이전트 · 직접 제어의 누름 · 숨은 창은 열지 않고 다음 읽기에 한 줄', async () => {
+  const { host } = windowHost()
+  await host.open({ user: 'u-1' })
+  await host.begin({})
+  const t = host.state.active
+  const printed = []
+  const send = t.cdp.send.bind(t.cdp)
+  t.cdp.send = async (m, p, sid) => {
+    if (m === 'Page.createIsolatedWorld') return { executionContextId: 77 }
+    if (m === 'Runtime.evaluate' && p.contextId === 77) { printed.push(p.expression); return {} }
+    return send(m, p, sid)
+  }
+  t.cdp.contexts.set('FR', { id: 5, session: 'S1' })
+  const asks = async () => { t.cdp.emit('event', 'Runtime.consoleAPICalled', { type: 'debug', args: [{ value: '__pgl_print__' }], executionContextId: 5 }, 'S1'); await new Promise((r) => setTimeout(r, 10)) }
+  const press = (x) => t.wc.emit('input-event', {}, { type: 'mouseDown', button: 'left', x, y: 20 })
+  await asks()
+  await asks()
+  assert.deepEqual([printed.length, host.state.dialogs], [0, [PRINT_NOTE]], '숨은 창: 같은 말은 한 번')
+  assert.match(PRINT_NOTE, /save_pdf/)
+  await host.show({ on: true })
+  host.state.dialogs = []
+  await asks()
+  assert.deepEqual([printed.length, host.state.dialogs.length], [0, 1], '보인 창이라도 사람이 누르지 않았으면')
+  // a 「직접 제어」 press from the live view reaches the window as input too: not the person's hand here
+  await host.input({ type: 'click', x: 0.5, y: 0.5 })
+  t.wc.emit('input-event', {}, { type: 'mouseDown', button: 'left', x: 640, y: 400 })
+  await asks()
+  assert.equal(printed.length, 0)
+  press(30)
+  await asks()
+  assert.deepEqual([printed, host.state.dialogs.length], [['window.print()'], 1], '사람이 누른 인쇄')
+  await asks()
+  assert.equal(printed.length, 1, '누름 하나에 인쇄 창 하나')
+  await host.idle({ keep: true })
+  await asks()
+  assert.equal(printed.length, 2, '작업이 없는 보인 창은 사람의 것')
 })
