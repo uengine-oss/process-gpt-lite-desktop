@@ -56,7 +56,10 @@ function createLocalRunner({ server, token, dataDir, device = {}, prefs, ask, lo
       browserPdf: !!browser,
       // (0.2.8: a chat run's CLI gets the Process GPT tools — 「스킬을 등록할까요?」 · 「폴더를 올릴까요?」; liteFolders: it can upload the
       // folder a card names — the champion folders' engine is on)
-      liteTools: !!desk, liteFolders: !!(desk && folderStore) },
+      liteTools: !!desk, liteFolders: !!(desk && folderStore),
+      // (0.2.15: a key the server chose on a start-up screen — pty-input `auto` — goes in only before the first message, with no question open:
+      // session.js press; the server sends one only to a desktop that says so — change local-agent-no-stall)
+      autoKeys: true },
     prefs: prefs(),
     active: runner.activeIds(),
   })
@@ -109,6 +112,8 @@ function createLocalRunner({ server, token, dataDir, device = {}, prefs, ask, lo
       clis: Object.fromEntries(Object.entries(caps).map(([k, c]) => [k, { label: C.CLIS[k].label, installed: c.installed, version: c.version, loggedIn: c.loggedIn, runnable: c.runnable,
         autoMode: k === 'claude-code' ? (Array.isArray(c.permissionModes) ? c.permissionModes.includes('auto') : null) : k === 'codex' ? (typeof c.approveForMe === 'boolean' ? c.approveForMe : null) : null }])),
       running: runner.status(), terminal: runner.interactive(),
+      // (0.2.15 — process steps follow the 「권한 확인」 setting too: the settings page says so)
+      stepPermission: true,
     }
   }
   async function detect() {
