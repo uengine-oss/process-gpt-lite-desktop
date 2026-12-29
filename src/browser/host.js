@@ -21,6 +21,12 @@
 //     lib/agentBrowserGuard.js); other sites never see it. What a Lite page left in this session before 0.2.6 is cleared once
 //     (clearAppStorage).
 //   · Between tasks (idle) it sends nothing: no frames, no downloads; the page is cleared (a vault value typed into it goes too).
+//   · A press the person makes by hand in a window shown here while a task holds this browser (desktop 0.2.14 — change
+//     browser-learn-from-pc-view): what it pressed goes to the server (browser-event hand — the control's name, the words around it by the
+//     page's structure, the page's title; for the person's browser habits). Never a key, a value or what is typed; nothing on a sign-in page
+//     (SIGN_IN_JS), for a field or a secret field, nor for a press this app made itself (the agent's, a 「직접 제어」 press from the live view).
+//   · A page saved as a PDF (0.2.14 — pdf) is printed here without this PC's print window; a page's own print opens that window only for a
+//     press of the person's own hand in a window shown here (printAsked).
 //   · A page's own alert · confirm · prompt never opens a box here (answered as nobody watching would, kept for the next look); no
 //     fullscreen, no sound while hidden, no paste from this PC's clipboard, at most POPUPS new windows a task.
 const path = require('node:path')
@@ -34,6 +40,14 @@ const { agentMay, appNames, nameToCheck, hereAddress, underAppSite, couldBeLocal
 
 const VIEW = { width: 1280, height: 800 }
 const MAX_DOWNLOAD = Number(process.env.PGL_BROWSER_MAX_DOWNLOAD) > 0 ? Number(process.env.PGL_BROWSER_MAX_DOWNLOAD) : 50 * 1024 * 1024 // (tests make it small)
+// a PDF of the page: the print ends here (state.step.pdfMs makes it shorter — tests), and the secret fields of a page are hidden before it
+// within HIDE_MS — both well inside the operation's own time (protocol.js PDF_LIMIT_MS)
+const PDF_MS = 45_000
+const HIDE_MS = 5000
+const pdfError = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra })
+// a print of the page's is the person's own when they pressed in the window at most this long before
+const HAND_MS = 3000
+const PRINT_NOTE = 'print: the page asked to print itself — no print window opens in this browser; save the page with save_pdf'
 const MAX_WORDS = 200_000 // characters of a page's words to the server (a long Korean page is three bytes a letter)
 const POPUPS = 10 // new windows a page may open in one task (Electron has no popup blocker of its own)
 const MAX_TABS = 8
@@ -124,7 +138,7 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
   const state = { user: null, partition: null, tabs: [], active: null, live: { minMs: 333, width: 1024, height: 640 }, snap: { maxEls: 120, maxText: 3000, budgetMs: 1500 },
     step: { navMs: 20000, settleMs: 1500, snapMs: 6000, shotMs: 6000, pickerMs: 8000 }, frameOf: new Map(), shown: false, seq: 0, quitting: false, files: new Set(),
     busy: false, noPrivate: false, popups: 0, coming: 0, dialogs: [], refused: [], toldAt: 0, ensuring: null, replacing: null, names: new Map(), here: new Map(),
-    ends: new Map(), marked: new Map(), email: '' }
+    ends: new Map(), marked: new Map(), email: '', selfPresses: [] }
   // (this PC's names: its own, and the names resolved to it a moment ago — here)
   const hereNames = () => { const now = Date.now(), out = []; for (const [h, x] of state.here) if (x.here && x.until > now) out.push(h); return out }
   const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : [])
@@ -319,10 +333,15 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
     const wc = win.webContents
     // (doc: the tab's document — one more each time its main frame goes to another document; every frame says which one it shows)
     const tab = { id: ++state.seq, win, wc, opener, cdp: null, cast: null, doc: 0 }
+    // (this app's log, 2026-12-01: a tab's window made · gone, its page's process ending or hanging; never its address)
+    log(`[browser] tab ${tab.id} opened${opener ? ` (a new window of tab ${opener.id})` : ''}`)
     // (the first tab, shown on this PC and closed by the person: hidden — the task goes on. A popup closes as it would in Chrome, and the
     // work goes back to the page that opened it)
     win.on('close', (e) => { if (!state.quitting && !tab.dropping && state.shown && tab === state.tabs[0]) { e.preventDefault(); show({ on: false }) } })
-    win.on('closed', () => dropTab(tab))
+    win.on('closed', () => { log(`[browser] tab ${tab.id} closed`); dropTab(tab) })
+    wc.on('render-process-gone', (_e, d) => log(`[browser] tab ${tab.id} page process gone: ${String(d?.reason || 'unknown').slice(0, 30)}${Number.isFinite(d?.exitCode) ? ` (exit ${d.exitCode})` : ''}`))
+    wc.on('unresponsive', () => log(`[browser] tab ${tab.id} page not responding`))
+    wc.on('responsive', () => log(`[browser] tab ${tab.id} page responding again`))
     // (shown on this PC: the title says which site it is — a page's own title can claim anything; no fullscreen; no sound while hidden)
     const title = (t = wc.getTitle()) => { try { win.setTitle(`${originOf(wc.getURL()) || 'about:blank'} — ${String(t || '').slice(0, 80)}`) } catch { /* gone */ } }
     win.on('page-title-updated', (e, t) => { e.preventDefault(); title(t) })
@@ -365,6 +384,8 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
         tab.dropping = true
         setImmediate(() => { try { win.destroy() } catch { /* gone */ } })
       }
+      // the page asked to print (pageScripts GUARD_JS print), in any of its frames
+      if (method === 'Runtime.consoleAPICalled' && p.type === 'debug' && p.args?.[0]?.value === '__pgl_print__') printAsked(tab, p.executionContextId, sid).catch((e) => log('[browser] print', e.message))
       // a dialog that got past the page guard (one before it ran, a beforeunload): answered at once — never a box on this PC
       if (method === 'Page.javascriptDialogOpening') {
         keepDialog(`${p.type}: ${p.message || ''}`)
@@ -372,6 +393,8 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
       }
     })
     tab.cdp.on('navigated', () => { tab.doc++; if (tab === state.active) host.emit({ type: 'browser-event', kind: 'navigated', at: at() }) })
+    // (a press of the person's own hand in this window — the left button going down; keys are never looked at: hand)
+    wc.on('input-event', (_e, ev) => { if (ev?.type === 'mouseDown' && (!ev.button || ev.button === 'left') && !ownPress(ev.x, ev.y)) { tab.handAt = Date.now(); hand(tab, ev.x, ev.y).catch(() => {}) } })
     try { await tab.cdp.start() } catch {
       // (a popup with no renderer yet: once its document is there)
       await new Promise((r) => { const done = () => r(); wc.once('dom-ready', done); setTimeout(done, 3000) })
@@ -381,6 +404,17 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
     return tab
   }
   function keepDialog(line) { state.dialogs.push(String(line).slice(0, 220)); if (state.dialogs.length > 5) state.dialogs.shift() }
+  // A page's print. The person's own — a window shown here that no task holds, or that they pressed in a moment ago — opens this PC's
+  // print window for the frame that asked (in a world of this app's own there, where print is the browser's: the page's stays guarded).
+  // Any other — the agent's press, a script, a viewer's 「직접 제어」 — opens nothing, and the agent's next look says what to do instead.
+  async function printAsked(t, contextId, sid) {
+    const own = state.shown && !t.win.isDestroyed() && t.win.isVisible() && (!state.busy || Date.now() - (t.handAt || 0) < HAND_MS)
+    const fid = [...t.cdp.contexts].find(([, c]) => c.id === contextId && c.session === sid)?.[0]
+    if (!own || !fid) { if (state.dialogs.at(-1) !== PRINT_NOTE) keepDialog(PRINT_NOTE); return }
+    t.handAt = 0
+    const { executionContextId } = await t.cdp.send('Page.createIsolatedWorld', { frameId: fid, worldName: 'pgl-print' }, sid)
+    await t.cdp.send('Runtime.evaluate', { expression: 'window.print()', contextId: executionContextId }, sid)
+  }
   function dropTab(tab) {
     const i = state.tabs.indexOf(tab)
     if (i < 0) return
@@ -624,7 +658,40 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
   const typable = (e) => (e.tag === 'INPUT' ? !['color', 'date', 'time', 'datetime-local', 'month', 'range', 'week', 'checkbox', 'radio', 'file', 'button', 'submit', 'reset', 'image', 'hidden'].includes(String(e.type || 'text').toLowerCase())
     : e.tag === 'TEXTAREA' || e.editable)
   async function mouse(type, x, y, extra = {}) {
+    if (type === 'mousePressed') selfPress(x, y)
     await tab().cdp.send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' || type === 'mouseWheel' ? 'none' : 'left', clickCount: type === 'mouseMoved' || type === 'mouseWheel' ? 0 : 1, ...extra })
+  }
+  // ---- a press by the person's own hand (0.2.14: the person's browser habits — the server keeps it only while its task waits for them) ----
+  // (presses this app makes itself — the agent's, a 「직접 제어」 press from the live view — reach the window as input too: the next one at
+  // that point is not the person's)
+  function selfPress(x, y) {
+    state.selfPresses.push({ x: Number(x) || 0, y: Number(y) || 0, at: Date.now() })
+    if (state.selfPresses.length > 8) state.selfPresses.shift()
+  }
+  function ownPress(x, y) {
+    const now = Date.now()
+    state.selfPresses = state.selfPresses.filter((p) => now - p.at < 1500)
+    const i = state.selfPresses.findIndex((p) => Math.abs(p.x - x) <= 2 && Math.abs(p.y - y) <= 2)
+    if (i >= 0) state.selfPresses.splice(i, 1)
+    return i >= 0
+  }
+  // what a press at (px, py) of the tab's main frame lands on, as the server's own browser reads it (pageScripts PRESSED_AT_JS) — only
+  // what names the control and its place: no address it goes to, no value
+  async function readPress(t, px, py, ms = 800) {
+    const fn = `(px, py) => (${P.PRESSED_AT_JS})(${P.DESCRIBE_JS}, ${P.SIGN_IN_JS}, ${JSON.stringify(P.PRESS_AT)}, px, py)`
+    const e = await withTimeout(t.cdp.call(t.cdp.main, fn, [Number(px) || 0, Number(py) || 0], { ms }), ms, 'the press').catch(() => null)
+    if (!e || typeof e !== 'object') return null
+    const str = (v, n) => String(v ?? '').slice(0, n)
+    return { name: str(e.name, 40), what: str(e.what, 40), field: !!e.field, secret: !!e.secret, signIn: e.signIn !== false, pageTitle: str(e.pageTitle, 200),
+      ...(e.around ? { around: str(e.around, 200) } : {}), ...(e.inMenu ? { inMenu: true } : {}) }
+  }
+  async function hand(t, x, y) {
+    if (!state.shown || !state.busy || state.active !== t || t.win.isDestroyed() || !t.win.isVisible()) return
+    const where = at()
+    const el = await readPress(t, x, y)
+    // (never told: a press on a sign-in page, in a field or a secret field, on a control with no name — nor one after the task let go)
+    if (!el || el.signIn || el.field || el.secret || !el.name.trim() || !state.busy || !where) return
+    host.emit({ type: 'browser-event', kind: 'hand', el, at: where })
   }
   async function press(key) {
     const t = tab()
@@ -1042,18 +1109,46 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
       await eachFrame(P.MASK_ON_JS)
       try { return await freshFrame(state.step.shotMs, { strict: true }) } finally { await eachFrame(P.MASK_OFF_JS) }
     },
+    // the page the task is on as a PDF — A4 with its backgrounds and no margins of ours, as the server's own browser prints it
+    // (browserServer.js pdf) → {data: base64, size}. The secret fields are out of it (PRINT_HIDE_JS, in every frame); a page that does not
+    // answer that is not printed. Works in a hidden window, one hidden or minimized after it was shown, and one shown (measured 2026-12-28).
+    async pdf() {
+      const t = tab()
+      const late = (what) => pdfError('pdf-timeout', what, { timeout: true })
+      const inFrames = (fn, ms, failed) => Promise.all([...t.cdp.contexts.keys()].map((fid) => t.cdp.call(fid, fn, [P.SECRET_SELECTOR], { ms }).catch((e) => failed(e, fid))))
+      let data
+      try {
+        await inFrames(P.PRINT_HIDE_JS, HIDE_MS, (e, fid) => {
+          // (a frame that went away meanwhile has nothing to hide)
+          if (fid !== t.cdp.main && !t.cdp.contexts.has(fid)) return
+          throw e.timeout ? late('the page does not answer, so it was not printed') : pdfError('pdf-failed', 'the page could not be made ready to print')
+        })
+        data = await withTimeout(t.wc.printToPDF({ pageSize: 'A4', printBackground: true, margins: { top: 0, bottom: 0, left: 0, right: 0 } }), Math.min(PDF_MS, Number(state.step.pdfMs) || PDF_MS), 'printing the page')
+      } catch (e) {
+        if (e.code?.startsWith?.('pdf-')) throw e
+        throw e.timeout ? late(e.message) : pdfError('pdf-failed', `the page could not be printed: ${String(e?.message || e).slice(0, 80)}`)
+      } finally { await inFrames(P.PRINT_SHOW_JS, 1500, () => null) }
+      if (!data?.length || data.subarray(0, 5).toString('latin1') !== '%PDF-') throw pdfError('pdf-failed', 'the print of the page came out empty')
+      if (data.length > MAX_DOWNLOAD) throw pdfError('pdf-too-large', `the PDF is over ${Math.round(MAX_DOWNLOAD / 1048576)} MB`)
+      return { data: data.toString('base64'), size: data.length }
+    },
     frameShot: async () => smaller(await freshFrame(Math.min(2000, state.step.shotMs))),
     words: async () => { const w = await tab().cdp.call(tab().cdp.main, P.PAGE_WORDS_JS, [], { ms: 5000 }); return typeof w === 'string' ? w.slice(0, MAX_WORDS) : w },
     text: () => tab().cdp.call(tab().cdp.main, () => (document.body ? document.body.innerText.slice(0, 6000) : ''), [], { ms: state.step.snapMs }),
     async stop() { await tab().cdp.send('Page.stopLoading').catch(() => {}); return true },
     // a file the task was given, into the page's file field — or through the file picker the control opens, or (no picker came) into the
     // one file field the press made (server lib/browserServer.js attach)
-    async attach({ i, name, data }) {
+    async attach({ i, name, data, expectedUrl }) {
       const t = tab()
+      const check = fid => {
+        if (expectedUrl && (t !== tab() || t.wc.getURL() !== expectedUrl || fid !== t.cdp.main)) throw new Error('upload destination changed')
+      }
+      check(state.frameOf.get(Number(i)) || t.cdp.main)
       const file = await writeTemp(name, Buffer.from(String(data || ''), 'base64'))
       const e = await element(i)
       if (await t.cdp.call(e.fid, P.IS_FILE_JS, [Number(i)], { ms: 3000 })) {
         const { objectId, session } = await t.cdp.call(e.fid, P.ELEMENT_AT_JS, [Number(i)], { ms: 3000, byValue: false })
+        check(e.fid)
         await t.cdp.send('DOM.setFileInputFiles', { files: [file], objectId }, session)
         return true
       }
@@ -1062,15 +1157,18 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
       const token = randomUUID()
       await t.cdp.call(e.fid, P.MARK_FILE_FIELDS_JS, [token], { ms: 3000 }).catch(() => {})
       return catchingPicker(t, async (opened) => {
+        check(e.fid)
         await pressAt(i)
         const c = await withTimeout(opened, state.step.pickerMs, 'the file picker').catch(() => null)
         if (c) {
+          check(c.frameId)
           await t.cdp.send('DOM.setFileInputFiles', { files: [file], backendNodeId: c.backendNodeId }, c.session || '')
           return true
         }
         // no picker came: the control made its file field in the page instead (hidden) — exactly one new field, else nothing is filled
         const { objectId, session } = await t.cdp.call(e.fid, P.NEW_FILE_FIELD_JS, [token], { ms: 3000, byValue: false })
         if (!objectId) throw new Error('the control opened no file picker and made no file field of its own')
+        check(e.fid)
         await t.cdp.send('DOM.setFileInputFiles', { files: [file], objectId }, session)
         return true
       })
@@ -1083,6 +1181,12 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
       if (ev.type === 'text') await tab().cdp.send('Input.insertText', { text: String(ev.text || '').slice(0, 2000) })
       if (ev.type === 'scroll') await mouse('mouseWheel', vp.width / 2, vp.height / 2, { deltaX: 0, deltaY: Number(ev.dy) || 0 })
       return true
+    },
+    // what a 「직접 제어」 press at (x, y) — 0..1 of the view, as input gets it — is about to press, read just before it is pressed (the
+    // server's PageDriver.pressedAt: lib/browser.js noteShown keeps it for the person's browser habits) → null: nothing there, no answer
+    async pressedAt({ x, y, ms = 800 } = {}) {
+      const vp = viewport()
+      return readPress(tab(), Number(x) * vp.width, Number(y) * vp.height, Math.min(Number(ms) || 800, 2000))
     },
     show: (a = {}) => show({ on: a.on !== false }),
     // (runner/index.js: the link to the server went down — nothing is sent and nothing is guarded for a task that is not here; the page
@@ -1116,4 +1220,4 @@ function createBrowserHost({ electron, log = () => {}, tmp = path.join(os.tmpdir
   return host
 }
 
-module.exports = { createBrowserHost, webAddress, privateHost, privateIp, requestVerdict, APP_REFUSED, AGENT_HEADER, NOTICE_MS, VIEW, POPUPS, MAX_WORDS }
+module.exports = { createBrowserHost, webAddress, privateHost, privateIp, requestVerdict, APP_REFUSED, AGENT_HEADER, NOTICE_MS, VIEW, POPUPS, MAX_WORDS, PRINT_NOTE }

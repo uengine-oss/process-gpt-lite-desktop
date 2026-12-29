@@ -44,6 +44,8 @@ This document describes what the Process GPT Lite desktop app (the code in this 
 웹 화면의 설정에서 「브라우저 작업은 이 PC에서」를 켜 두었을 때(기본: 내가 시킨 작업만), 서버의 브라우저 에이전트가 하는 사이트 작업을 이 컴퓨터의 숨은 창에서 실행합니다.
 
 - 그 창은 에이전트가 여는 웹사이트에 연결합니다. 작업하는 동안 그 창의 화면과 그 창에서 받은 파일(50MB까지)을 서버로 보내고, 받은 파일은 보낸 뒤 이 컴퓨터에서 지웁니다.
+- 작업에 필요하면 그 창의 페이지를 PDF 로 만들어(50MB까지) 서버로 보냅니다. 비밀번호 · 카드 번호 같은 비밀 칸은 PDF 에 그리지 않습니다.
+- 작업하는 동안 「이 PC에서 보기」로 보인 창에서 사용자가 마우스로 누른 단추 · 링크의 이름과 그 둘레의 글, 페이지 제목과 주소를 서버로 보냅니다(사용자가 보여 준 방법을 다음 작업에 쓰기 위한 것). 누른 키 · 입력한 글 · 칸의 값은 보내지 않으며, 로그인 화면 · 입력란에서 누른 것은 보내지 않습니다.
 - 서버 보관함의 비밀 값은 입력란에 넣을 때 한 번만 받고 저장하지 않습니다. 해당 창에서 사용자가 직접 입력한 로그인 정보는 이 컴퓨터에만 남고 서버로 보내지 않습니다.
 - 그 창은 이 컴퓨터의 파일을 열지 않으며, 사이트에 카메라 · 마이크 · 화면 · 위치 · 알림 · 클립보드 읽기를 허용하지 않습니다.
 - 앱 창에서 Google 로 로그인해 두었고 그 창(이 PC 의 브라우저)에 Google 로그인이 없으면, 사용자가 시킨 작업(사람이 있는 작업)을 시작할 때 앱 창의 Google 로그인 쿠키(도메인이 google.com 이나 그 아래인 것만)를 이 컴퓨터 안에서 복사합니다. 복사할 때마다 Google 계정 화면(accounts.google.com)에 앱 창의 쿠키로 계정 목록을 물어, 계정이 하나뿐이고 그 이메일이 Lite 계정의 이메일과 같을 때만 복사합니다(그 이메일은 비교에만 쓰고 저장하지 않습니다). 쿠키는 서버로 보내지 않으며, Lite 서버 · 회사 로그인(Supabase)의 쿠키는 옮기지 않습니다. 그 뒤 에이전트가 여는 Google 사이트(NotebookLM · Drive · Gmail 등)는 로그인된 채 열리고, 작업 중 그 화면은 위와 같이 서버로 갑니다. 그 창에서 사람이 직접 한 Google 로그인은 덮어쓰지 않습니다.
@@ -114,6 +116,8 @@ After signing in inside the app, this computer is connected to the server as tha
 When "Browser tasks on this PC" is on in the web app's settings (default: only tasks I ask for), the server's browser agent does its website tasks in a hidden window on this computer.
 
 - That window connects to the websites the agent opens. During a task the window's screen and files downloaded in it (up to 50 MB) are sent to the server; downloaded files are then deleted from this computer.
+- When a task needs it, the window's page is made into a PDF (up to 50 MB) and sent to the server. Secret fields such as passwords and card numbers are not drawn in the PDF.
+- While a task runs, when the person presses a button or link by mouse in a window shown on this PC ("Show on this PC"), its name, the words around it and the page's title and address are sent to the server, so that later tasks can follow what the person showed. Keys, typed text and field values are never sent, nor any press on a sign-in page or in a field.
 - A secret from the server's vault is received once, when it is typed into a field, and not stored. Sign-ins the person types into that window themselves stay on this computer and are not sent to the server.
 - That window opens no files of this computer and gives websites no camera, microphone, screen, location, notifications or clipboard reading.
 - When the person signed in to the app's window with Google and that window (this PC's browser) has no Google sign-in of its own, the app copies the window's Google sign-in cookies (only those whose domain is google.com or under it) into it, inside this computer, when a task the person asked for (one they are there for) starts. Each time, it first asks Google's account page (accounts.google.com), with the window's cookies, which accounts the window is signed in to, and copies only when there is exactly one and its email is the Lite account's email (the email is only compared, never stored). The cookies are not sent to the server, and the Lite server's and the company sign-in's (Supabase) cookies are not copied. Google sites the agent then opens (NotebookLM, Drive, Gmail and the like) open signed in, and during a task their screens go to the server as above. A Google sign-in the person made in that window themselves is never overwritten.
