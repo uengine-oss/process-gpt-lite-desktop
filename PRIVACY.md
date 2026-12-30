@@ -36,6 +36,7 @@ This document describes what the Process GPT Lite desktop app (the code in this 
 - 서버로 나가는 WebSocket 하나(`<서버>/api/local-agents/link`)를 엽니다. 이 컴퓨터에는 포트를 열지 않습니다.
 - 서버에 알리는 정보는 다음과 같습니다: 기기 이름(이 컴퓨터의 호스트 이름, 최대 60자), 운영체제 종류, 앱 버전, 설치된 CLI(Claude Code · Codex)와 그 버전 · 로그인 여부, 이 컴퓨터의 실행 설정.
 - 단계나 채팅을 실행하면 서버에서 받은 작업 폴더(git)에서 사용자의 CLI를 실행하고 결과를 커밋해 같은 서버로 올립니다. 실행 중인 터미널 화면과 CLI의 대화 기록은 서버로 전달되며, 해당 작업을 볼 수 있는 사용자에게 표시됩니다.
+- CLI가 화면을 띄운 채 멈춰 있으면(처음 실행 화면 · 일하는 중의 물음), 서버는 이미 전달된 터미널 화면의 마지막 60줄까지를 회사가 정한 AI 모델에 보내 어떤 화면인지 묻습니다. 키 · 토큰 모양의 글자는 보내기 전에 가립니다. 안내 화면이면 서버가 키를 대신 누르고, 무엇을 왜 눌렀는지 대화에 남깁니다. 로그인 · 결제 · 약관 동의 · 계정 바꾸기 · 삭제 · 외부 전송 · 도구 사용 허락은 누르지 않고 사용자에게 알립니다.
 - Claude Code · Codex는 사용자가 설치하고 로그인한 프로그램입니다. 그 프로그램이 모델 제공자(예: Anthropic, OpenAI 또는 회사의 모델 게이트웨이)와 주고받는 내용은 그 프로그램과 제공자의 방침을 따릅니다. 앱은 사용자의 설정을 그대로 사용합니다.
 - 앱이 열어 둔 로컬 통로(해당 사용자만 열 수 있는 유닉스 소켓 · Windows 이름 있는 파이프)는 이 앱이 띄운 CLI의 도구(MCP)만 사용합니다.
 
@@ -66,7 +67,7 @@ This document describes what the Process GPT Lite desktop app (the code in this 
 
 ### 7. 이 컴퓨터의 설정을 바꾸는 것
 
-- **Claude Code 의 폴더 신뢰**: 로컬 에이전트가 앱 데이터 폴더 안에 만든 작업 폴더를 Claude Code의 설정 파일(`~/.claude.json`, 또는 `CLAUDE_CONFIG_DIR`에 있는 설정 파일)에 「신뢰한 폴더」로 기록합니다(`projects[<폴더>].hasTrustDialogAccepted`). 사용자가 Claude Code의 신뢰 확인 창에서 「예」를 누른 것과 같은 기록이며, 앱의 작업 폴더에만 기록합니다. Codex의 신뢰와 Claude Code의 훅은 실행할 때마다 명령줄로만 전달하며, 사용자의 설정 파일에는 기록하지 않습니다.
+- **Claude Code 의 폴더 신뢰**: 로컬 에이전트가 앱 데이터 폴더 안에 만든 작업 폴더를 Claude Code의 설정 파일(`~/.claude.json`, 또는 `CLAUDE_CONFIG_DIR`에 있는 설정 파일)에 「신뢰한 폴더」로 기록합니다(`projects[<폴더>].hasTrustDialogAccepted`). 사용자가 Claude Code의 신뢰 확인 창에서 「예」를 누른 것과 같은 기록이며, 앱의 작업 폴더에만 기록합니다. 기록할 때는 Claude Code와 같은 잠금(`<설정 파일>.lock`)을 잡아, 동시에 저장되는 다른 설정이 사라지지 않게 합니다. Codex의 신뢰, Claude Code의 훅과 권한 확인 방식, 처음 실행 화면을 건너뛰는 값(환경변수 `IS_DEMO=1`)은 실행할 때마다 그 실행에만 전달하며, 사용자의 설정 파일에는 기록하지 않습니다.
 - **설치 프로그램(Windows)**: 현재 사용자에게만 설치하고(관리자 권한 없음), 시작 메뉴 · 바탕 화면 바로 가기와 제거 프로그램을 등록합니다. 시작할 때 자동으로 실행되도록 등록하지 않습니다.
 
 ### 8. Electron(Chromium)
@@ -108,6 +109,7 @@ After signing in inside the app, this computer is connected to the server as tha
 - The app opens one outgoing WebSocket (`<server>/api/local-agents/link`). It opens no port on this computer.
 - It tells the server: the device name (this computer's host name, up to 60 characters), the operating system, the app version, which CLIs (Claude Code, Codex) are installed with their versions and whether they are signed in, and this computer's run settings.
 - When it runs a step or a chat, it runs the person's CLI in a work folder (git) received from the server, commits the result and pushes it to the same server. The running terminal's screen and the CLI's conversation are relayed to the server and shown to the people who can see that work.
+- When the CLI sits on a screen without going on (a first-run screen, or a question while it works), the server sends up to the last 60 lines of the terminal screen it already received to the AI model the company set, to ask what the screen is. Text shaped like a key or token is masked first. On a guidance screen the server presses the key and leaves what it pressed and why in the conversation. Signing in, paying, accepting terms, switching accounts, deleting, sending outside and tool permissions are never pressed: the person is told instead.
 - Claude Code and Codex are programs the person installed and signed in to. What they exchange with their model provider (e.g. Anthropic, OpenAI, or a company model gateway) follows those programs' and providers' policies; the app uses the person's own settings.
 - A local channel the app opens (a Unix socket only that user can open; a named pipe on Windows) is used only by the tools (MCP) of the CLIs the app starts.
 
@@ -138,7 +140,7 @@ When "Browser tasks on this PC" is on in the web app's settings (default: only t
 
 ### 7. Changes to this computer's configuration
 
-- **Claude Code folder trust**: work folders the local agent creates inside the app's data folder are recorded as trusted in Claude Code's configuration file (`~/.claude.json`, or the one in `CLAUDE_CONFIG_DIR`) — `projects[<folder>].hasTrustDialogAccepted`, the same record Claude Code writes when the person accepts its trust dialog — and only for the app's own work folders. Codex's trust and Claude Code's hooks are given on the command line of each run and are not written to the person's configuration files.
+- **Claude Code folder trust**: work folders the local agent creates inside the app's data folder are recorded as trusted in Claude Code's configuration file (`~/.claude.json`, or the one in `CLAUDE_CONFIG_DIR`) — `projects[<folder>].hasTrustDialogAccepted`, the same record Claude Code writes when the person accepts its trust dialog — and only for the app's own work folders. The app takes the same lock Claude Code uses (`<configuration file>.lock`) while it writes, so settings saved at the same moment are not lost. Codex's trust, Claude Code's hooks and permission mode, and the value that skips the first-run screens (the environment variable `IS_DEMO=1`) are given to each run only and are not written to the person's configuration files.
 - **Installer (Windows)**: installs for the current user only (no administrator rights) and registers Start menu and desktop shortcuts and an uninstaller. Nothing is registered to start automatically.
 
 ### 8. Electron (Chromium)
